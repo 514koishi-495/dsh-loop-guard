@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 
 const root = path.dirname(fileURLToPath(new URL('../package.json', import.meta.url)));
+const pluginVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 const installArg = process.argv[2] || process.env.DSH_TEST_INSTALL;
 if (!installArg) throw Error('Specify the DSH installation directory as an argument or DSH_TEST_INSTALL.');
 const install = path.resolve(installArg);
@@ -20,7 +21,7 @@ const fixtureSource = fs.readFileSync(path.join(root, 'test/host-fixture.mjs'), 
 fs.writeFileSync(path.join(fixture, 'index.js'), fixtureSource);
 fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify({ name: 'loop-guard-acceptance', version: '1.0.0', type: 'module', main: 'index.js', dsh: { bundle: { patch: './cordis.patch.yml' } } }));
 fs.writeFileSync(path.join(fixture, 'cordis.patch.yml'), '- insert:\n    - id: loop-guard-acceptance\n      name: loop-guard-acceptance\n');
-fs.writeFileSync(path.join(profile, 'package.json'), JSON.stringify({ name: 'dsh-profile-desktop', private: true, dependencies: { 'loop-guard-acceptance': '1.0.0', 'dsh-loop-guard': '2.0.0-rc.1' }, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'loop-guard-acceptance', 'dsh-loop-guard'] } } }));
+fs.writeFileSync(path.join(profile, 'package.json'), JSON.stringify({ name: 'dsh-profile-desktop', private: true, dependencies: { 'loop-guard-acceptance': '1.0.0', 'dsh-loop-guard': pluginVersion }, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'loop-guard-acceptance', 'dsh-loop-guard'] } } }));
 fs.writeFileSync(path.join(profile, 'cordis.patch.yml'), ['llm-deepseek-account', 'llm-deepseek', 'llm-deepseek-api-key', 'session-telemetry-otel', 'desktop-product-telemetry', 'product-analytics'].map(id => `- id: ${id}\n  disabled: true\n`).join('') + '- id: loop-guard\n  config:\n    workspace: ' + JSON.stringify(workspace) + '\n    chinesePreset: 1\n');
 fs.writeFileSync(path.join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\nnodeLinker: hoisted\nautoInstallPeers: false\n');
 const includeProfile = process.env.DSH_TEST_PLUGIN_PROFILE;
@@ -37,7 +38,7 @@ if (includeProfile) {
   includedPlugins = selected;
   const bundles = original.dsh.profile.bundles.filter(n => selected.includes(n) || ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-loop-guard'].includes(n)); bundles.splice(bundles.indexOf('dsh-loop-guard'), 0, 'loop-guard-acceptance');
   const dependencies = Object.fromEntries(selected.map(n => [n, original.dependencies[n]]));
-  fs.writeFileSync(path.join(profile, 'package.json'), JSON.stringify({ name: 'dsh-isolated-compatibility-profile', private: true, dependencies: { ...dependencies, 'loop-guard-acceptance': '1.0.0', 'dsh-loop-guard': '2.0.0-rc.1' }, dsh: { profile: { bundles } } }));
+  fs.writeFileSync(path.join(profile, 'package.json'), JSON.stringify({ name: 'dsh-isolated-compatibility-profile', private: true, dependencies: { ...dependencies, 'loop-guard-acceptance': '1.0.0', 'dsh-loop-guard': pluginVersion }, dsh: { profile: { bundles } } }));
 }
 fs.writeFileSync(path.join(workspace, 'fixture.txt'), 'isolated guard fixture');
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex'), before = hash(archive);
@@ -79,6 +80,12 @@ try {
   await page.getByRole('button', { name: '停止当前任务', exact: true }).waitFor();
   const opsRead = fixtureState.body.tools.includes('ops_inspect_local_file');
   const read = await api('/loop-guard-acceptance', { tool: opsRead ? 'ops_inspect_local_file' : 'read', args: opsRead ? { path: path.join(workspace, 'fixture.txt') } : { file_path: path.join(workspace, 'fixture.txt') } }); assert(read.body.results, JSON.stringify(read.body)); assert.equal(read.body.results[0].result.isError, false, JSON.stringify(read.body));
+  assert.equal((await api('/api/loop-guard/execution?sessionId=' + encodeURIComponent(sessionId))).body.task.records.at(-1).status, 'succeeded', JSON.stringify(read.body));
+  if (opsRead) {
+    const missing = await api('/loop-guard-acceptance', { tool: 'ops_inspect_local_file', args: { path: path.join(workspace, 'missing-fixture.txt') } });
+    assert(['error', 'rejected'].includes(missing.body.results?.[0]?.result.value?.status), JSON.stringify(missing.body));
+    assert.equal((await api('/api/loop-guard/execution?sessionId=' + encodeURIComponent(sessionId))).body.task.records.at(-1).status, 'failed');
+  }
   await page.evaluate(() => { globalThis.__probe = fetch('/loop-guard-acceptance', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tool: 'guard_probe' }) }).then(r => r.json()); });
   await page.getByRole('button', { name: '批准这一次', exact: true }).waitFor({ timeout: 10000 });
   await page.screenshot({ path: path.join(run, 'approval-desktop.png') });
@@ -116,7 +123,7 @@ try {
   await page.getByRole('button', { name: '执行边界', exact: true }).click();
   for (const width of [1280, 768, 390]) { await page.setViewportSize({ width, height: 900 }); await page.screenshot({ path: path.join(run, 'panel-' + width + '.png') }); }
   assert.deepEqual(errors, []); assert.equal(hash(archive), before);
-  const report = { hostVersion: '0.2.2-rc.5', pluginVersion: '2.0.0-rc.1', includedPlugins, opsRead, offline: true, nativePipeline: true, ordinaryRead: true, panelApproval: true, finalGuardSurvivesWaterfallBypass: true, cooperativeStop: true, ownedBackgroundJobKilled: backgroundJobId !== null, ptcPipeline: ptcVerified, dailySettings: true, threeModules: true, browserErrors: errors, archiveUnchanged: true, screenshots: run, limitations: ['Synthetic tool calls; no live model or account used.', 'Interruption reply-and-resume is a prompt contract; live model behavior remains unverified.', ...(ptcVerified ? [] : ['PTC runtime was not available in this isolated profile.']), ...(backgroundJobId ? [] : ['Native pwsh is hidden by the tested plugin configuration; native background kill is covered by the baseline profile.']), 'Non-cooperative third-party tools cannot be forcibly stopped in-process.'] };
+  const report = { hostVersion: '0.2.2-rc.5', pluginVersion, includedPlugins, opsRead, offline: true, nativePipeline: true, ordinaryRead: true, panelApproval: true, finalGuardSurvivesWaterfallBypass: true, cooperativeStop: true, ownedBackgroundJobKilled: backgroundJobId !== null, ptcPipeline: ptcVerified, dailySettings: true, threeModules: true, browserErrors: errors, archiveUnchanged: true, screenshots: run, limitations: ['Synthetic tool calls; no live model or account used.', 'Interruption reply-and-resume is a prompt contract; live model behavior remains unverified.', ...(ptcVerified ? [] : ['PTC runtime was not available in this isolated profile.']), ...(backgroundJobId ? [] : ['Native pwsh is hidden by the tested plugin configuration; native background kill is covered by the baseline profile.']), 'Non-cooperative third-party tools cannot be forcibly stopped in-process.'] };
   fs.writeFileSync(path.join(run, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2));
 } catch (e) { console.error(e.stack); console.error(JSON.stringify(browserErrors)); if (page) { await page.screenshot({ path: path.join(run, 'failure.png') }).catch(() => {}); fs.writeFileSync(path.join(run, 'failure.txt'), await page.locator('body').innerText().catch(() => 'unavailable')); } console.error(log.slice(-10000).replace(/([?&](?:token|api_key|access_token)=)[^&\s"']+/gi, '$1[redacted]')); console.error('Artifacts: ' + run); process.exitCode = 1; }
 finally { await browser?.close(); if (host.exitCode === null && host.signalCode === null) { if (host.connected) host.send({ type: 'shutdown' }, () => {}); await timeout(exited, 7000, 'Host shutdown timeout').catch(() => host.kill()); } }

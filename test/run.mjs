@@ -5,6 +5,7 @@ const cases = [
   ['legacy strict budgets', ['test/strict-budget.mjs']], ['daily ledger and HTTP', ['test/daily-features.mjs']],
   ['legacy daily integration', ['test/daily-integration.mjs']], ['client badge', ['test/client-badge.mjs']],
   ['execution behavior', ['test/execution-guard.mjs']], ['default plugin wiring', ['test/index-execution.mjs']],
+  ['persistence failure safety', ['test/persistence-health.mjs']], ['local install and upgrade', ['test/install-local.mjs']],
 ];
 for (const [label, args] of cases) {
   const legacy = label.startsWith('legacy') || label.startsWith('persist');

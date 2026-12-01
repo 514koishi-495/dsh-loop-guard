@@ -108,6 +108,55 @@ try {
     const f = fixture(), first = { ...f.exec(), callId: 'provider-reused-id', token: {} }, second = { ...f.exec(), callId: 'provider-reused-id', token: {} };
     await run(f, first); await run(f, second); assert.equal(f.task().executed, 2); assert.equal(f.guard.finalGuard(first).kind, 'deny');
   });
+  await test('OPS failures and uncertain outcomes never become successful host calls', async () => {
+    const f = fixture();
+    for (const [value, expected] of [[{ bytes: 8 }, 'succeeded'], [{ status: 'ok' }, 'succeeded'], [{ status: 'completed', data: { status: 'completed', failed: 0 } }, 'succeeded'], [{ status: 'completed', data: { status: 'error' } }, 'failed'], [{ status: 'error' }, 'failed'], [{ status: 'rejected' }, 'failed'], [{ status: 'conflict' }, 'failed'], [{ status: 'partial', failed: 1 }, 'failed'], [{ status: 'partial' }, 'unknown'], [{ status: 'unknown' }, 'unknown']]) {
+      await run(f, f.exec('ops_inspect_local_file', { path: path.join(dir, 'sample.txt') }), { isError: false, value });
+      assert.equal(f.task().records.at(-1).status, expected);
+    }
+    await run(f, f.exec('read'), { isError: false, value: { status: 'error' } });
+    assert.equal(f.task().records.at(-1).status, 'succeeded', 'ordinary data must not be interpreted as OPS metadata');
+  });
+  await test('thrown and missing results settle records without claiming success', async () => {
+    const f = fixture(), e = f.exec(); assert.equal(await f.guard.prepare(e), undefined); assert.equal(f.guard.finalGuard(e), undefined);
+    const failure = new Error('synthetic failure'); await assert.rejects(f.guard.execute(e, async () => { throw failure; }), error => error === failure);
+    assert.equal(f.task().records.at(-1).status, 'failed'); assert.equal(f.guard.executing.size, 0); assert.equal(f.guard.snapshot('root').task.current.length, 0);
+    const missing = f.exec(); assert.equal(await f.guard.prepare(missing), undefined); assert.equal(f.guard.finalGuard(missing), undefined);
+    await f.guard.execute(missing, async () => undefined); f.guard.result(missing, undefined);
+    assert.equal(f.task().records.at(-1).status, 'unknown');
+  });
+  await test('cancellation after approval or admission prevents dispatch', async () => {
+    const f = fixture(), controller = new AbortController(), e = { ...f.exec('pwsh', { command: 'synthetic command' }), signal: controller.signal };
+    await approve(f, e); controller.abort(); assert.equal(f.guard.finalGuard(e).kind, 'deny');
+    const later = new AbortController(), second = { ...f.exec(), signal: later.signal }; assert.equal(f.guard.finalGuard(second), undefined); later.abort();
+    let started = false; const result = await f.guard.execute(second, async () => { started = true; }); assert.equal(result.isError, true); assert.equal(started, false);
+  });
+  await test('sensitive dotfiles need approval for native and OPS readers', async () => {
+    const f = fixture();
+    for (const name of ['.credentials.yaml', 'credentials.json', '.npmrc', '.netrc', '.pypirc', 'id_ed25519', '.env.local']) {
+      const target = path.join(dir, name); assert.equal(classify(f.exec('read', { file_path: target }), dir).approval, true);
+      assert.equal(classify(f.exec('ops_inspect_local_file', { path: target }), dir).approval, true);
+    }
+    assert.equal(classify(f.exec('read', { file_path: path.join(dir, 'credentials-guide.md') }), dir).approval, false);
+  });
+  await test('streamed chunks do not rewrite task state per chunk', async () => {
+    const f = fixture(); let saves = 0; f.guard.save = () => { saves++; };
+    for (let i = 0; i < 1000; i++) f.guard.sessionEvent(f.agent.session, { type: 'assistant/chunk', data: { turn: 1 } });
+    assert.equal(saves, 0); f.guard.sessionEvent(f.agent.session, { type: 'turn/start', data: { turn: 1 } }); assert.equal(saves, 1);
+    f.advance(5000); assert.equal(f.task().elapsedMs, 5000);
+  });
+  await test('damaged task files survive; save failures prevent dispatch', async () => {
+    const file = path.join(dir, 'damaged-tasks.json'); fs.writeFileSync(file, '{broken');
+    const guard = new ExecutionGuard({ file }); guard.ready = guard.webReady = true; guard.snapshot('root'); guard.save(); assert.equal(fs.readFileSync(file, 'utf8'), '{broken'); assert.equal(guard.snapshot('root').ready, false);
+    const f = fixture(), e = f.exec(); assert.equal(f.guard.finalGuard(e), undefined);
+    const badParent = path.join(dir, 'not-a-directory'); fs.writeFileSync(badParent, 'fixture'); f.guard.file = path.join(badParent, 'tasks.json'); f.guard.persist = true;
+    let started = false; const result = await f.guard.execute(e, async () => { started = true; }); assert.equal(result.isError, true); assert.equal(started, false); assert(f.guard.error);
+  });
+  await test('delivery checks distinguish user launch, observed prompts and signature evidence', async () => {
+    const prompt = behaviorPrompt(fixture().task(), true);
+    assert(prompt.includes('double-click or shortcut')); assert(prompt.includes('ordinary user privileges')); assert(prompt.includes('remains unverified'));
+    assert(prompt.includes('signature status actually checked')); assert(prompt.includes('does not guarantee SmartScreen')); assert(prompt.includes('without explicit user authorization'));
+  });
   await test('old children remain bound to their original task after a new parent task begins', async () => {
     const f = fixture(), child = { ...f.agent, session: { id: 'old-child', header: { origin: 'subagent', parentSession: 'root' } } };
     const original = f.guard.attach(child.session); f.guard.sessionEvent(f.agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });

@@ -1,4 +1,4 @@
-# 把「防烧钱守卫」挂进 DSH profile
+# 把「DSH 执行护栏」挂进 DSH profile（保留原安装标识）
 - insert:
     - id: loop-guard
       name: dsh-loop-guard

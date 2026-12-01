@@ -722,20 +722,20 @@ const ONLY_SAME_ERROR = {
 	);
 }
 
-{
-	// ⑧ 拒绝正文可能被工具层包一层 `Error: ` 前缀 —— 判据不能是「以【防烧钱开头」。
+for (const marker of ['【防烧钱', '【执行护栏']) {
+	// 新旧品牌的历史拒绝都不能被当作普通工具错误；保留 Error: 包装回归。
 	const h = harness(ONLY_SAME_ERROR);
 	const s = h.plain('t12h');
 	for (let i = 0; i < 4; i += 1) {
 		await h.toolFail(s, {
 			name: 'read',
 			callId: `e${i}`,
-			text: 'Error: 【防烧钱 · 同一个错误反复出现，判定原地打转】',
+			text: `Error: ${marker} · 同一个错误反复出现，判定原地打转】`,
 			reason: ''
 		});
 	}
 	check(
-		'被包了 Error: 前缀的拒绝正文，也认得出',
+		`被包了 Error: 前缀的${marker}拒绝正文，也认得出`,
 		allowed(await h.call(s, 'read', { file_path: 'e.js' })),
 		JSON.stringify(await h.call(s, 'read', { file_path: 'e2.js' }))?.slice(0, 60)
 	);
@@ -1444,7 +1444,7 @@ const QUOTA_BASE = {
 	);
 	check(
 		'E2 同一道门后续拒绝：一行短版（含门类别、关键数值与要它做什么）',
-		isDeny(short, 'LOOP_GUARD_REPEAT') && !String(short.reason).includes('\n') && short.reason.includes('【防烧钱 · ') && short.reason.includes('阈值'),
+		isDeny(short, 'LOOP_GUARD_REPEAT') && !String(short.reason).includes('\n') && short.reason.includes('【执行护栏 · ') && short.reason.includes('阈值'),
 		String(short?.reason ?? '')
 	);
 	check('E2 重复签名类：完整版与短版都保留「放行那一次紧接着原样再发也放行」这句承诺', full.reason.includes('紧接着') && short.reason.includes('紧接着'), '');

@@ -725,8 +725,8 @@ if (mode === 'migrate') {
 	const profileLib = (name) => path.join(SIM_DASH, 'profiles', name, 'node_modules', 'dsh-loop-guard', 'lib', 'index.js');
 	const makeCopy = (file) => {
 		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.cpSync(path.dirname(LIB_SRC), path.dirname(file), { recursive: true });
 		fs.copyFileSync(LIB_SRC, file);
-		fs.copyFileSync(fileURLToPath(new URL('../lib/daily-features.js', import.meta.url)), path.join(path.dirname(file), 'daily-features.js'));
 	};
 	// 仿真时用的「假家目录」env。DSH_PROFILE / DSH_LOOP_GUARD_STATE_FILE 显式删掉，
 	// 让副本只能靠 import.meta.url 认 profile（这正是线上 profile 安装时的情形）。
@@ -924,24 +924,24 @@ if (mode === 'migrate') {
 // 两者都会让守卫记 warn —— 那些 warn 只能落在 test/ 下的临时日志里。
 const stateAfter = sha256(REAL_STATE);
 const logAfter = sha256(REAL_LOG);
-// 本机的活账本是按 profile 分文件的（~/.dsh/loop-guard-state.<profile>.json），旧全局路径通常
+// 用户账本可能按 profile 分文件（~/.dsh/loop-guard-state.<profile>.json），旧全局路径通常
 // 已经不存在。这时两侧都是 '<absent>'，断言只剩「旧路径没被创建/改写」这一层含义 —— 不跳过
 // （计数要留住），但用 SKIP 行如实说明；活账本正被运行中的宿主不断改写，不能拿来当比对靶子。
 const stateVacuous = realStateBefore === '<absent>' && stateAfter === '<absent>';
 const logVacuous = realLogBefore === '<absent>' && logAfter === '<absent>';
-if (stateVacuous) console.log(`SKIP  真账本 ${REAL_STATE} 不存在（本机已改用按 profile 的账本），本断言退化为「旧路径未被创建/改写」`);
-if (logVacuous) console.log(`SKIP  真日志 ${REAL_LOG} 不存在，本断言退化为「旧路径未被创建/改写」`);
+if (stateVacuous) console.log(`SKIP  真账本 <user-state> 不存在（当前环境未使用旧全局账本），本断言退化为「旧路径未被创建/改写」`);
+if (logVacuous) console.log(`SKIP  真日志 <user-log> 不存在，本断言退化为「旧路径未被创建/改写」`);
 check(
 	stateVacuous
-		? `测试全程没有写/改真账本（旧全局路径 ${REAL_STATE} 不存在，本断言退化为「旧路径未被创建/改写」）`
-		: `测试全程没有写/改真账本（${REAL_STATE}）`,
+		? `测试全程没有写/改真账本（旧全局路径 <user-state> 不存在，本断言退化为「旧路径未被创建/改写」）`
+		: `测试全程没有写/改真账本（<user-state>）`,
 	stateAfter === realStateBefore,
 	realStateBefore
 );
 check(
 	logVacuous
-		? `测试全程没有写/改真日志（旧全局路径 ${REAL_LOG} 不存在，本断言退化为「旧路径未被创建/改写」）`
-		: `测试全程没有写/改真日志（${REAL_LOG}）`,
+		? `测试全程没有写/改真日志（旧全局路径 <user-log> 不存在，本断言退化为「旧路径未被创建/改写」）`
+		: `测试全程没有写/改真日志（<user-log>）`,
 	logAfter === realLogBefore,
 	realLogBefore
 );

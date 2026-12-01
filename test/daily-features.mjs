@@ -35,11 +35,12 @@ try {
   features.recordCall('session', 'update_goal', undefined, true);assert.equal(features.hub.paused('session').blocked, true);
   features.humanTurn('session');assert.equal(features.hub.paused('session').blocked, false);
   async function request(method, origin, body, target = '/api/loop-guard/daily-limit') {
-    const req = Object.assign(Readable.from([JSON.stringify(body)]), { method, url: target, headers: { host: 'localhost:1234', origin, 'content-type': 'application/json' } });
+    const req = Object.assign(Readable.from([JSON.stringify(body)]), { method, url: target, headers: { host: 'localhost:1234', origin, 'content-type': 'application/json', 'x-loop-guard-token': features.security.token } });
     let result;const res = { setHeader() {}, end(value) { result = { status: this.statusCode, body: JSON.parse(value) }; } };
     await handleFeatureRequest(req, res, features);return result;
   }
   assert.equal((await request('POST', 'https://evil.invalid', { limit: 10 })).status, 403);
+  assert.equal((await request('POST', undefined, { limit: 10 })).status, 403);
   assert.equal((await request('POST', 'http://localhost:1234', { limit: 10 })).status, 200);
   assert.equal((await request('POST', 'http://localhost:1234', { limit: -1 })).status, 400);
   assert.equal((await request('GET', 'http://localhost:1234', {}, '/api/loop-guard/details')).body.ok, true);

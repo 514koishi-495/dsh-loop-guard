@@ -1,7 +1,7 @@
 {
   "name": "dsh-loop-guard",
-  "version": "1.2.0",
-  "description": "防烧钱守卫：同一调用循环拦截 + 单次问答 token 预算硬停手（含该轮子代理）+ 交账报告",
+  "version": "2.0.0-rc.1",
+  "description": "DSH 执行守卫：任务耗时与共享调用额度、单次操作审批、循环止损和事实记录",
   "type": "module",
   "main": "lib/index.js",
   "peerDependencies": {
@@ -9,7 +9,10 @@
     "@deepseek-ai/dsh-client-locale": ">=0.2.0-rc.1 <0.3"
   },
   "scripts": {
-    "test": "node test/smoke.mjs && node test/guards.mjs && node test/persist.mjs write && node test/persist.mjs read && node test/persist.mjs migrate && node test/strict-budget.mjs && node test/daily-features.mjs && node test/daily-integration.mjs && node test/client-badge.mjs"
+    "build": "node tools/build-client.mjs",
+    "test": "node test/run.mjs",
+    "test:host": "node test/host-acceptance.mjs",
+    "prepack": "node tools/build-client.mjs"
   },
   "repository": {
     "type": "git",
@@ -30,7 +33,8 @@
     "uninstall.ps1",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "dsh": {
     "bundle": {

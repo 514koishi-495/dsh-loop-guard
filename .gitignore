@@ -13,6 +13,10 @@ test/.*-state.json*
 
 # npm pack 的产物
 *.tgz
+.acceptance/
+.taste-skill/
+artifacts/
+test/.persist-a2/
 
 # 编辑器 / 系统
 .vscode/

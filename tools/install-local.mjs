@@ -29,7 +29,7 @@ if (action === 'prepare') {
   });
   fs.copyFileSync(patch, path.join(backup, 'cordis.patch.yml'));
   for (const name of ['package.json', 'pnpm-lock.yaml']) fs.copyFileSync(path.join(home, 'profiles/desktop', name), path.join(backup, name));
-  for (const name of fs.readdirSync(home).filter(n => /^loop-guard-state.*\.json(?:\.daily\.json|\.tasks\.json)?$/.test(n))) fs.copyFileSync(path.join(home, name), path.join(backup, name));
+  for (const name of fs.readdirSync(home).filter(n => /^loop-guard-state.*\.json(?:\.daily\.json|\.tasks\.json|\.health\.json)?$/.test(n))) fs.copyFileSync(path.join(home, name), path.join(backup, name));
   const state = { home, targets, backup, files, patch, patchHash: hash(patch), preservePatch, before, phase: 'prepared' }; atomic(stateFile, JSON.stringify(state, null, 2));
   console.log(JSON.stringify({ phase: state.phase, backup, files: files.length }));
 } else {

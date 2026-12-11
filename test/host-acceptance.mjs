@@ -71,6 +71,12 @@ try {
   const fixtureState = await api('/loop-guard-acceptance'); assert(fixtureState.body.sessionId); const sessionId = fixtureState.body.sessionId;
   await page.locator('.dsh-loop-guard-details > summary').click({ timeout: 12000 });
   await page.getByText('执行保护已就绪', { exact: true }).waitFor({ timeout: 10000 });
+  await page.getByText('后台健康 · 采样正常', { exact: true }).click();
+  await page.getByText(/接入请求 0 项/).waitFor();
+  const health = (await api('/api/loop-guard/execution?sessionId=' + encodeURIComponent(sessionId))).body.background;
+  assert(health.enabled && health.latest.rss > 0 && health.intervalSeconds === 60 && health.sampleCount <= 60);
+  assert.equal(health.requests.registered, 0);
+  await page.getByText('后台健康 · 采样正常', { exact: true }).click();
   try { await page.getByRole('button', { name: '确认开始新任务', exact: true }).click({ timeout: 3000 }); }
   catch (e) {
     if (await page.locator('.dsh-loop-guard-details').getAttribute('open') !== null) throw e;
@@ -124,6 +130,7 @@ try {
   for (const width of [1280, 768, 390]) { await page.setViewportSize({ width, height: 900 }); await page.screenshot({ path: path.join(run, 'panel-' + width + '.png') }); }
   assert.deepEqual(errors, []); assert.equal(hash(archive), before);
   const report = { hostVersion: '0.2.2-rc.5', pluginVersion, includedPlugins, opsRead, offline: true, nativePipeline: true, ordinaryRead: true, panelApproval: true, finalGuardSurvivesWaterfallBypass: true, cooperativeStop: true, ownedBackgroundJobKilled: backgroundJobId !== null, ptcPipeline: ptcVerified, dailySettings: true, threeModules: true, browserErrors: errors, archiveUnchanged: true, screenshots: run, limitations: ['Synthetic tool calls; no live model or account used.', 'Interruption reply-and-resume is a prompt contract; live model behavior remains unverified.', ...(ptcVerified ? [] : ['PTC runtime was not available in this isolated profile.']), ...(backgroundJobId ? [] : ['Native pwsh is hidden by the tested plugin configuration; native background kill is covered by the baseline profile.']), 'Non-cooperative third-party tools cannot be forcibly stopped in-process.'] };
+  report.backgroundHealth = { liveSample: true, panel: true, optInRequests: true };
   fs.writeFileSync(path.join(run, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2));
 } catch (e) { console.error(e.stack); console.error(JSON.stringify(browserErrors)); if (page) { await page.screenshot({ path: path.join(run, 'failure.png') }).catch(() => {}); fs.writeFileSync(path.join(run, 'failure.txt'), await page.locator('body').innerText().catch(() => 'unavailable')); } console.error(log.slice(-10000).replace(/([?&](?:token|api_key|access_token)=)[^&\s"']+/gi, '$1[redacted]')); console.error('Artifacts: ' + run); process.exitCode = 1; }
 finally { await browser?.close(); if (host.exitCode === null && host.signalCode === null) { if (host.connected) host.send({ type: 'shutdown' }, () => {}); await timeout(exited, 7000, 'Host shutdown timeout').catch(() => host.kill()); } }

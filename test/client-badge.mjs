@@ -18,3 +18,6 @@ for (const turn of [0, 4]) {
   if (turn === 4) assert(text.includes('第 4 轮'));else assert(!text.includes('第 0 轮'));
 }
 console.log('PASS: local turn indicator preserved inside the new expandable budget badge');
+const warned = client.readUsage({ ok: true, backgroundWarning: true });
+seeds = [{ sessionId: 'test', data: warned }, false];
+assert(JSON.stringify(client.LoopGuardUsageBadge({ sessionId: 'test' })).includes('后台健康提醒'));

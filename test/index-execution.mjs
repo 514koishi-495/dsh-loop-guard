@@ -24,12 +24,15 @@ const hard = { name: 'pwsh', arguments: { command: 'unsafe' }, callId: 'unapprov
 let body; const route = routes.find(r => r.path === '/api/loop-guard/execution');
 route.handler({ method: 'GET', url: '/api/loop-guard/execution?sessionId=' + agent.session.id, headers: {} }, { setHeader() {}, end(text) { body = JSON.parse(text); } });
 assert.equal(body.ready, true); assert(body.task.reason); assert.equal(body.task.calls, 2); assert.equal(body.task.state, 'stopping');
+assert(body.background.enabled && body.background.latest.rss > 0);
+assert.equal(await globalThis[Symbol.for('dsh.loopGuard.state.v1')].background.run('fixture.status', async () => 42), 42);
 assert(!body.task.reason.includes('repeated-file')); assert(!body.task.reason.includes('会自动放行'));
 assert.equal(globalThis[Symbol.for('dsh.loopGuard.state.v1')].paused(agent.session.id).blocked, true);
 const missing = new Map(); apply({ on(n, f) { missing.set(n, f); }, logger: ctx.logger }, { persist: 0, cost: 0 });
 const unavailable = await missing.get('tools/pre-execute')({ ...hard, agent: { ...agent, session: { id: 'missing-host' } } }, async () => ({ kind: 'allow' })); assert.equal(unavailable.kind, 'deny');
 const roundHandlers = new Map(), roundCtx = { ...ctx, on(n, f) { const list = roundHandlers.get(n) || []; list.push(f); roundHandlers.set(n, list); } };
-apply(roundCtx, { persist: 0, cost: 0, log: 0, maxTokens: 100, sessionMaxTokens: 0, familyMaxTokens: 0 });
+apply(roundCtx, { persist: 0, cost: 0, log: 0, maxTokens: 100, sessionMaxTokens: 0, familyMaxTokens: 0, backgroundHealth: 0 });
+assert.equal(globalThis[Symbol.for('dsh.loopGuard.state.v1')].background, undefined);
 const roundAgent = { ...agent, session: { id: 'restored-previous-round' } };
 for (const f of roundHandlers.get('session/event')) f(roundAgent.session, { type: 'assistant/chunk', seq: 1, data: { turn: 1, chunk: { type: 'usage', usage: { inputTokens: 101, outputTokens: 0 } } } });
 for (const f of roundHandlers.get('agent/inbox/inserted')) f({ agent: roundAgent, message: { source: { kind: 'user' } } });

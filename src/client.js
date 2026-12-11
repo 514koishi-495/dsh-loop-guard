@@ -126,7 +126,8 @@ window.__ModuleLoader__.load({
 				trippedTurn: tripped.turn === true,
 				trippedSession: tripped.session === true,
 				trippedFamily: tripped.family === true,
-				execution: payload.execution || null
+				execution: payload.execution || null,
+				backgroundWarning: payload.backgroundWarning === true
 			};
 		}
 		//#endregion
@@ -138,12 +139,12 @@ window.__ModuleLoader__.load({
 			const [data, setData] = react.useState(null), [error, setError] = react.useState(""), [limit, setLimit] = react.useState(null), [saving, setSaving] = react.useState(false);
 			const [tab, setTab] = react.useState("execution");
 			react.useEffect(() => {
-				let stopped = false, controller = null, inFlight = false;
+				let stopped = false, controller = null, inFlight = false, failures = 0, retryAt = 0;
 				const load = async () => {
-					if (inFlight) return; inFlight = true; controller = new AbortController();
+					if (inFlight || Date.now() < retryAt) return; inFlight = true; controller = new AbortController();
 					const timeout = window.setTimeout(() => controller?.abort(), 8000);
-					try { const response = await fetch("/api/loop-guard/details?sessionId=" + encodeURIComponent(sessionId), { cache: "no-store", signal: controller.signal }); if (!response.ok) throw new Error(response.status === 404 ? "请重启 DeepSeek 加载用量详情。" : "用量详情暂时无法读取。"); const next = await response.json(); if (!stopped) { setData(next); setError(""); setLimit(value => value === null ? String(next.daily.limit) : value); } }
-					catch (failure) { if (!stopped) setError(String(failure.message || failure)); }
+					try { const response = await fetch("/api/loop-guard/details?sessionId=" + encodeURIComponent(sessionId), { cache: "no-store", signal: controller.signal }); if (!response.ok) throw new Error(response.status === 404 ? "请重启 DeepSeek 加载用量详情。" : "用量详情暂时无法读取。"); const next = await response.json(); failures = 0; retryAt = 0; if (!stopped) { setData(next); setError(""); setLimit(value => value === null ? String(next.daily.limit) : value); } }
+					catch (failure) { retryAt = Date.now() + Math.min(60000, 5000 * 2 ** Math.min(4, failures++)); if (!stopped) setError('读取失败，已暂缓重试。' + String(failure.message || failure)); }
 					finally { window.clearTimeout(timeout); inFlight = false; }
 				};
 				void load(); const timer = window.setInterval(load, 3000);
@@ -286,6 +287,7 @@ window.__ModuleLoader__.load({
 			}
 			const task = usage.execution?.task;
  if (usage.execution) cells.push(react_jsx_runtime.jsx('span', { children: ' · ' + (usage.execution.ready ? task ? (taskStates[task.state] || task.state) + ' ' + elapsedText(task.elapsedMs) + '/' + elapsedText(task.maxMs) + ' · ' + task.calls + '/' + task.maxCalls + ' 次' + (task.currentTool ? ' · ' + task.currentTool : '') + (task.pending ? ' · 待审批 ' + task.pending : '') : '等待新任务' : '执行保护不可用') }, 'execution'));
+ if (usage.backgroundWarning) cells.push(react_jsx_runtime.jsx('span', { children: ' · 后台健康提醒' }, 'background-health'));
  const badge = react_jsx_runtime.jsx("span", {
 				className: "dsh-loop-guard-badge",
 				title,

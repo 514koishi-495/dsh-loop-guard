@@ -16,9 +16,9 @@ const fileHash = file => fs.existsSync(file) ? hash(file) : null;
 const atomic = (file, content) => { fs.mkdirSync(path.dirname(file), { recursive: true }); const temp = file + '.install-' + randomUUID(); fs.writeFileSync(temp, content); fs.renameSync(temp, file); };
 if (action === 'prepare') {
   if (fs.existsSync(stateFile)) throw Error('Use a new state file to preserve the previous rollback receipt');
-  const git = spawnSync('git', ['-c', 'safe.directory=' + source, 'ls-files', '-z'], { cwd: source, encoding: 'utf8' });
+  const git = spawnSync('git', ['-c', 'safe.directory=' + source, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: source, encoding: 'utf8' });
   if (git.status !== 0) throw Error(git.stderr);
-  const files = git.stdout.split('\0').filter(Boolean); for (const f of files) inside(source, path.resolve(source, f));
+  const files = [...new Set(git.stdout.split('\0').filter(Boolean))]; for (const f of files) inside(source, path.resolve(source, f));
   const originalPatch = fs.readFileSync(patch, 'utf8');
   const preservePatch = /^- id:\s*loop-guard\s*$/m.test(originalPatch);
   const backup = inside(home, path.join(home, 'backups', 'loop-guard-v2-' + new Date().toISOString().slice(0, 10).replaceAll('-', '') + '-' + randomUUID().slice(0, 8))); fs.mkdirSync(backup, { recursive: true });

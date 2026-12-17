@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 const root = path.dirname(fileURLToPath(new URL('../package.json', import.meta.url)));
 const pluginVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
@@ -50,13 +50,15 @@ const host = spawn(path.join(install, 'DeepSeek Harness.exe'), ['--expose-intern
 let log = ''; for (const stream of [host.stdout, host.stderr]) { stream.setEncoding('utf8'); stream.on('data', data => { log = (log + data).slice(-16000); }); }
 const exited = new Promise(resolve => host.once('exit', resolve));
 const timeout = (promise, ms, label) => { let timer; return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), ms); })]).finally(() => clearTimeout(timer)); };
-const ready = new Promise((resolve, reject) => { host.once('error', reject); host.once('exit', code => reject(new Error('Host exited ' + code))); host.on('message', msg => { if (msg?.type === 'ready') resolve(msg.url); if (msg?.type === 'fatal') reject(new Error(msg.diagnostic?.message || msg.message)); }); });
+const desktopSecret = randomBytes(32).toString('base64url');
+const ready = new Promise((resolve, reject) => { host.once('error', reject); host.once('exit', code => reject(new Error('Host exited ' + code))); host.on('message', msg => { if (msg?.type === 'starting') host.send({ type: 'desktop-auth', secret: desktopSecret }); if (msg?.type === 'ready') resolve(msg.url); if (msg?.type === 'fatal') reject(new Error(msg.diagnostic?.message || msg.message)); }); });
 let browser, page; const browserErrors = [];
 try {
   const base = new URL(await timeout(ready, 35000, 'Isolated host startup timed out'));
   const require = createRequire(import.meta.url), { chromium } = require(process.env.DSH_TEST_PLAYWRIGHT || 'playwright');
   browser = await chromium.launch({ headless: true, ...(process.env.DSH_TEST_CHROME ? { executablePath: process.env.DSH_TEST_CHROME } : {}), args: ['--disable-background-networking', '--disable-component-update', '--disable-sync'] });
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
+  await context.addCookies([{ name: 'dsh-desktop-session', value: desktopSecret, url: base.origin, httpOnly: true, sameSite: 'Strict' }]);
   await context.addInitScript(chosen => { globalThis.__DSH_DIRECTORY_PICKER__ = { pick: async () => chosen }; }, workspace);
   await context.route('**/*', route => { const url = new URL(route.request().url()); return url.origin === base.origin || ['data:', 'blob:'].includes(url.protocol) ? route.continue() : route.abort(); });
   await context.routeWebSocket('**/*', socket => { const url = new URL(socket.url()); if (url.protocol === 'ws:' && url.host === base.host) socket.connectToServer(); else socket.close(); });
@@ -66,9 +68,13 @@ try {
   if (await page.getByText(/^(预览版说明|Preview (Release )?Notice)$/i).waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)) await page.getByRole('button', { name: /^(继续|Continue)$/ }).click();
   await page.getByRole('button', { name: /^(Add workspace|添加工作区)$/i }).first().click({ timeout: 12000 });
   await page.locator('[contenteditable="true"]').filter({ visible: true }).first().waitFor({ timeout: 12000 });
+  await page.locator('.dsh-loop-guard-details[data-loop-guard-session]').waitFor();
+  const previousSession = await page.locator('.dsh-loop-guard-details').getAttribute('data-loop-guard-session');
   await page.getByRole('button', { name: /^(New session|新建会话|新会话)$/i }).filter({ visible: true }).first().click();
+  await page.waitForFunction(previous => { const id = document.querySelector('.dsh-loop-guard-details')?.getAttribute('data-loop-guard-session'); return !!id && id !== previous; }, previousSession);
+
   const api = (route, body) => page.evaluate(async ({ route, body }) => { const response = await fetch(route, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) } : { signal: AbortSignal.timeout(10000) }); return { status: response.status, body: await response.json() }; }, { route, body });
-  const fixtureState = await api('/loop-guard-acceptance'); assert(fixtureState.body.sessionId); const sessionId = fixtureState.body.sessionId;
+  const fixtureState = await api('/loop-guard-acceptance'); assert(fixtureState.body.sessionId); assert.equal(fixtureState.body.settingsSchema, true, "Host-resolved settings schema must be available"); const sessionId = fixtureState.body.sessionId; assert.equal(await page.locator('.dsh-loop-guard-details').getAttribute('data-loop-guard-session'), sessionId);
   await page.locator('.dsh-loop-guard-details > summary').click({ timeout: 12000 });
   await page.getByText('执行保护已就绪', { exact: true }).waitFor({ timeout: 10000 });
   await page.getByText('后台健康 · 采样正常', { exact: true }).click();
@@ -87,6 +93,13 @@ try {
   const opsRead = fixtureState.body.tools.includes('ops_inspect_local_file');
   const read = await api('/loop-guard-acceptance', { tool: opsRead ? 'ops_inspect_local_file' : 'read', args: opsRead ? { path: path.join(workspace, 'fixture.txt') } : { file_path: path.join(workspace, 'fixture.txt') } }); assert(read.body.results, JSON.stringify(read.body)); assert.equal(read.body.results[0].result.isError, false, JSON.stringify(read.body));
   assert.equal((await api('/api/loop-guard/execution?sessionId=' + encodeURIComponent(sessionId))).body.task.records.at(-1).status, 'succeeded', JSON.stringify(read.body));
+  let patchVerified = false;
+  if (fixtureState.body.tools.includes('apply_patch')) {
+    const patchPath = path.join(workspace, 'patch-fixture.txt');
+    const patch = await api('/loop-guard-acceptance', { tool: 'apply_patch', args: { input: '*** Begin Patch\n*** Add File: ' + patchPath + '\n+isolated patch fixture\n*** End Patch' } });
+    assert.equal(patch.body.results?.[0]?.result.isError, false, JSON.stringify(patch));
+    assert.equal(fs.readFileSync(patchPath, 'utf8'), 'isolated patch fixture\n'); patchVerified = true;
+  }
   if (opsRead) {
     const missing = await api('/loop-guard-acceptance', { tool: 'ops_inspect_local_file', args: { path: path.join(workspace, 'missing-fixture.txt') } });
     assert(['error', 'rejected'].includes(missing.body.results?.[0]?.result.value?.status), JSON.stringify(missing.body));
@@ -127,9 +140,14 @@ try {
   await page.getByRole('button', { name: '循环与预算', exact: true }).click(); await page.getByRole('spinbutton', { name: '每日 token 上限，零表示不限' }).fill('10000'); await page.getByRole('button', { name: '保存', exact: true }).click(); await page.getByText('已保存每日预算。', { exact: true }).waitFor();
   await page.getByRole('button', { name: '统计记录', exact: true }).click(); await page.getByText('消耗构成', { exact: true }).waitFor();
   await page.getByRole('button', { name: '执行边界', exact: true }).click();
+  const [diagnostic] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '导出诊断摘要', exact: true }).click()]);
+  const diagnosticFile = path.join(run, 'diagnostic.json'); await diagnostic.saveAs(diagnosticFile);
+  const diagnosticText = fs.readFileSync(diagnosticFile, 'utf8'), diagnosticData = JSON.parse(diagnosticText);
+  assert.equal(diagnosticData.pluginVersion, pluginVersion);
+  for (const forbidden of ['csrf', 'desktopSecret', workspace, 'fixture.txt', 'fingerprint']) assert(!diagnosticText.includes(forbidden), 'Diagnostic must omit ' + forbidden);
   for (const width of [1280, 768, 390]) { await page.setViewportSize({ width, height: 900 }); await page.screenshot({ path: path.join(run, 'panel-' + width + '.png') }); }
   assert.deepEqual(errors, []); assert.equal(hash(archive), before);
-  const report = { hostVersion: '0.2.2-rc.5', pluginVersion, includedPlugins, opsRead, offline: true, nativePipeline: true, ordinaryRead: true, panelApproval: true, finalGuardSurvivesWaterfallBypass: true, cooperativeStop: true, ownedBackgroundJobKilled: backgroundJobId !== null, ptcPipeline: ptcVerified, dailySettings: true, threeModules: true, browserErrors: errors, archiveUnchanged: true, screenshots: run, limitations: ['Synthetic tool calls; no live model or account used.', 'Interruption reply-and-resume is a prompt contract; live model behavior remains unverified.', ...(ptcVerified ? [] : ['PTC runtime was not available in this isolated profile.']), ...(backgroundJobId ? [] : ['Native pwsh is hidden by the tested plugin configuration; native background kill is covered by the baseline profile.']), 'Non-cooperative third-party tools cannot be forcibly stopped in-process.'] };
+  const report = { hostVersion: fixtureState.body.hostVersion, pluginVersion, includedPlugins, opsRead, offline: true, nativePipeline: true, ordinaryRead: true, settingsSchema: fixtureState.body.settingsSchema, applyPatch: patchVerified, panelApproval: true, finalGuardSurvivesWaterfallBypass: true, cooperativeStop: true, ownedBackgroundJobKilled: backgroundJobId !== null, ptcPipeline: ptcVerified, dailySettings: true, threeModules: true, diagnosticExport: true, browserErrors: errors, archiveUnchanged: true, screenshots: run, limitations: ['Synthetic tool calls; no live model or account used.', 'Interruption reply-and-resume is a prompt contract; live model behavior remains unverified.', ...(ptcVerified ? [] : ['PTC runtime was not available in this isolated profile.']), ...(backgroundJobId ? [] : ['Native pwsh is hidden by the tested plugin configuration; native background kill is covered by the baseline profile.']), 'Non-cooperative third-party tools cannot be forcibly stopped in-process.'] };
   report.backgroundHealth = { liveSample: true, panel: true, optInRequests: true };
   fs.writeFileSync(path.join(run, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2));
 } catch (e) { console.error(e.stack); console.error(JSON.stringify(browserErrors)); if (page) { await page.screenshot({ path: path.join(run, 'failure.png') }).catch(() => {}); fs.writeFileSync(path.join(run, 'failure.txt'), await page.locator('body').innerText().catch(() => 'unavailable')); } console.error(log.slice(-10000).replace(/([?&](?:token|api_key|access_token)=)[^&\s"']+/gi, '$1[redacted]')); console.error('Artifacts: ' + run); process.exitCode = 1; }

@@ -5,8 +5,12 @@ const cases = [
   ['legacy strict budgets', ['test/strict-budget.mjs']], ['daily ledger and HTTP', ['test/daily-features.mjs']],
   ['legacy daily integration', ['test/daily-integration.mjs']], ['client badge', ['test/client-badge.mjs']],
   ['execution behavior', ['test/execution-guard.mjs']], ['default plugin wiring', ['test/index-execution.mjs']],
+  ['shared helper tool rules', ['test/helper-tools.mjs']],
   ['persistence failure safety', ['test/persistence-health.mjs']], ['local install and upgrade', ['test/install-local.mjs']],
   ['background health and cooldown', ['test/background-health.mjs']],
+  ['current DSH compatibility', ['test/current-compat.mjs']],
+  ['current usage accounting', ['test/current-usage-integration.mjs']],
+  ['current loop classification', ['test/current-loop-integration.mjs']],
 ];
 for (const [label, args] of cases) {
   const legacy = label.startsWith('legacy') || label.startsWith('persist');

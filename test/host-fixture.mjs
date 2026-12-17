@@ -1,15 +1,18 @@
 import path from 'node:path';
+import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { readJson, sendJson } from '../lib/request-security.js';
 const modules = process.env.DSH_TEST_RUNTIME_MODULES;
-const { NativeToolExecutor } = await import(pathToFileURL(path.join(modules, 'dsh-tool-executor-native/lib/index.js')).href);
-const { PtcExecutor } = await import(pathToFileURL(path.join(modules, 'dsh-tool-executor-ptc/lib/index.js')).href);
+const { createScope } = await import(pathToFileURL(path.join(modules, 'dsh-scope/lib/index.js')).href);
+const { ToolStep } = await import(pathToFileURL(path.join(modules, 'dsh-tools/lib/pipeline.js')).href);
+const { PtcToolRegistry } = await import(pathToFileURL(path.join(modules, 'dsh-tool-registry-ptc/lib/index.js')).href);
 const { defineTool } = await import(pathToFileURL(path.join(modules, 'dsh-tools/lib/index.js')).href);
+const guardPlugin = await import('dsh-loop-guard');
 export const name = 'loop-guard-acceptance';
 export const inject = ['tools', 'webServer'];
 export function apply(ctx) {
   let agent, sequence = 0, executions = 0, bypass = false;
-  const executor = new NativeToolExecutor(ctx);
+  let ptc, ptcAgent;
   ctx.on('agent/created', payload => {
     if (payload.agent.session.header.cwd !== process.env.DSH_TEST_WORKSPACE) return;
     agent = payload.agent;
@@ -27,18 +30,27 @@ export function apply(ctx) {
   }));
   ctx.webServer.register({ kind: 'exact', path: '/loop-guard-acceptance', handler: async (req, res) => {
     if (req.method === 'GET') {
-      const admitted = agent ? await ctx.tools.resolve({ agent, signal: AbortSignal.timeout(10000), modelSelection: { provider: 'offline-acceptance', model: 'offline' } }) : undefined;
-      try { return sendJson(res, 200, { sessionId: agent?.session.id || null, executions, ptcLanguage: agent?.ctx.get('ptcRuntime')?.language || null, tools: agent ? ctx.tools.schemas(agent, admitted).map(t => t.name) : [] }); }
-      finally { admitted?.dispose(); }
+      return sendJson(res, 200, { settingsSchema: !!guardPlugin.Config, hostVersion: JSON.parse(fs.readFileSync(path.join(modules, '../../package.json'), 'utf8')).version, sessionId: agent?.session.id || null, executions, ptcLanguage: agent?.ctx.get('ptcRuntime')?.language || null, tools: agent ? agent.ctx.tools.getAll(agent).map(t => t.name) : [] });
     }
     try {
       const input = await readJson(req);
       if (!agent) throw new Error('No fixture session');
       if (input.action === 'bypass') { bypass = !!input.value; return sendJson(res, 200, { ok: true }); }
-      const selected = input.mode === 'ptc' ? new PtcExecutor(agent.ctx) : executor;
-      const signal = new AbortController().signal, toolSet = await ctx.tools.resolve({ agent, signal, modelSelection: { provider: 'offline-acceptance', model: 'offline' } });
-      let result; try { result = await selected.execute({ calls: [{ type: 'tool-call', id: 'acceptance-' + (++sequence), name: input.tool || 'guard_probe', arguments: JSON.stringify(input.args || {}) }], signal, agent, toolSet }); } finally { toolSet.dispose(); }
+      if (input.mode === 'ptc' && !ptc) {
+        ptcAgent = { session: agent.session, cancel: agent.cancel.bind(agent), status: 'running' };
+        const scoped = createScope(agent.ctx, ptcAgent, { parent: agent });
+        ptcAgent.ctx = scoped.ctx;
+        const bindings = agent.ctx.tools.getAll(agent).filter(t => t.name !== 'run_code');
+        ptc = new PtcToolRegistry(scoped.ctx, { name: 'run_code', host: 'bound' });
+        ptc.include({ get: name => bindings.find(t => t.name === name), getAll: () => bindings });
+        ptc.mountRoot();
+        ctx.effect(() => () => scoped.dispose(), 'acceptance: PTC scope');
+      }
+      const owner = input.mode === 'ptc' ? ptcAgent : agent;
+      const signal = new AbortController().signal;
+      const toolStep = ToolStep.capture(owner.ctx.tools, owner);
+      const result = await owner.ctx.tools.execute({ calls: [{ type: 'tool-call', id: 'acceptance-' + (++sequence), name: input.tool || 'guard_probe', arguments: JSON.stringify(input.args || {}) }], signal, agent: owner, toolStep });
       return sendJson(res, 200, { ok: true, results: result.results, executions });
-    } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    } catch (e) { console.error('Isolated fixture error:', e.stack); return sendJson(res, 500, { error: e.message }); }
   } });
 }

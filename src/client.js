@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
 
 		//#region constants
 		const NS = "loop-guard";
+        const PLUGIN_VERSION = '__LOOP_GUARD_VERSION__';
 		const USAGE_PATH = "/api/loop-guard/usage";
 		/** Poll cadence while the endpoint answers, and the backoff ceiling after failures. */
 		const POLL_MS = 1500;
@@ -29,6 +30,8 @@ window.__ModuleLoader__.load({
 		/** Flip to true to trace poll failures in the console; off by default. */
 		const DEBUG = false;
 		//#endregion
+
+        /* POLLING */
 
 		//#region formatting
 		/** Group thousands for the hover title. */
@@ -127,6 +130,8 @@ window.__ModuleLoader__.load({
 				trippedSession: tripped.session === true,
 				trippedFamily: tripped.family === true,
 				execution: payload.execution || null,
+				coverage: payload.coverage || null,
+				updatedAt: payload.updatedAt || 0,
 				backgroundWarning: payload.backgroundWarning === true
 			};
 		}
@@ -134,31 +139,27 @@ window.__ModuleLoader__.load({
 
 		//#region badge component
 		/* TASK_CONTROLS */
-		function GuardDetails({ sessionId }) {
+		function GuardDetails({ sessionId, usage }) {
 			const h = react.createElement;
 			const [data, setData] = react.useState(null), [error, setError] = react.useState(""), [limit, setLimit] = react.useState(null), [saving, setSaving] = react.useState(false);
 			const [tab, setTab] = react.useState("execution");
 			react.useEffect(() => {
-				let stopped = false, controller = null, inFlight = false, failures = 0, retryAt = 0;
-				const load = async () => {
-					if (inFlight || Date.now() < retryAt) return; inFlight = true; controller = new AbortController();
-					const timeout = window.setTimeout(() => controller?.abort(), 8000);
-					try { const response = await fetch("/api/loop-guard/details?sessionId=" + encodeURIComponent(sessionId), { cache: "no-store", signal: controller.signal }); if (!response.ok) throw new Error(response.status === 404 ? "请重启 DeepSeek 加载用量详情。" : "用量详情暂时无法读取。"); const next = await response.json(); failures = 0; retryAt = 0; if (!stopped) { setData(next); setError(""); setLimit(value => value === null ? String(next.daily.limit) : value); } }
-					catch (failure) { retryAt = Date.now() + Math.min(60000, 5000 * 2 ** Math.min(4, failures++)); if (!stopped) setError('读取失败，已暂缓重试。' + String(failure.message || failure)); }
-					finally { window.clearTimeout(timeout); inFlight = false; }
-				};
-				void load(); const timer = window.setInterval(load, 3000);
-				return () => { stopped = true; window.clearInterval(timer); controller?.abort(); };
+                return pollJson('/api/loop-guard/details?sessionId=' + encodeURIComponent(sessionId), {
+                  interval: 5000,
+                  onData(next) { setData(next); setError(old => old === '已保存每日预算。' ? old : ''); setLimit(value => value === null ? String(next.daily.limit) : value); },
+                  onError() { setError('数据暂未更新，保留上次结果，稍后重试。'); }
+                });
 			}, [sessionId]);
 			const save = async event => {
 				event.preventDefault(); setSaving(true);
-				try { const response = await fetch("/api/loop-guard/daily-limit", { method: "POST", headers: { "content-type": "application/json", "x-loop-guard-token": data.csrf }, body: JSON.stringify({ limit: Number(limit) }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error || "保存失败。"); setData(old => ({ ...old, daily: result.daily })); setError("已保存每日预算。"); }
+				try { const response = await fetch("/api/loop-guard/daily-limit", { method: "POST", headers: { "content-type": "application/json", "x-loop-guard-token": data.csrf }, body: JSON.stringify({ limit: Number(limit) }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error || "保存失败。"); setData(old => ({ ...old, daily: result.daily })); setError("已保存每日预算。"); window.dispatchEvent(new Event("loopguard:changed")); }
 				catch (failure) { setError(String(failure.message || failure)); } finally { setSaving(false); }
 			};
 			const section = { margin: "12px 0 0", paddingTop: 10, borderTop: "1px solid #8884" };
 			const day = data?.daily, latest = data?.notices?.slice(-1)[0];
-			return h("div", { role: "region", "aria-label": "预算与拦截详情", popover: "auto", ref: node => { if (node && !node.matches(":popover-open")) node.showPopover?.(); }, onToggle: event => { if (event.newState === "closed") event.currentTarget.closest("details")?.removeAttribute("open"); }, style: { position: "fixed", left: "auto", bottom: "auto", margin: 0, right: 12, top: 64, boxSizing: "border-box", "--lg-border": "var(--dsw-alias-border-primary, #8886)", "--lg-ink": "var(--dsw-alias-label-primary, CanvasText)", "--lg-paper": "var(--dsw-alias-bg-base, Canvas)", width: "min(480px, calc(100vw - 24px))", maxHeight: "calc(100dvh - 88px)", overflowY: "auto", zIndex: 1000, padding: 16, borderRadius: 10, border: "1px solid #8886", background: "var(--dsw-alias-bg-base, Canvas)", color: "var(--dsw-alias-label-primary, CanvasText)", fontSize: 14, lineHeight: 1.6, whiteSpace: "normal" } },
-				h("strong", { style: { fontSize: 16 } }, "DSH 执行护栏"),
+			return h("div", { role: "region", "aria-label": "预算与拦截详情", popover: "manual", ref: node => { if (node && !node.matches(":popover-open")) node.showPopover?.(); }, style: { position: "fixed", left: "auto", bottom: "auto", margin: 0, right: 12, top: 64, boxSizing: "border-box", "--lg-border": "var(--dsw-alias-border-primary, #8886)", "--lg-ink": "var(--dsw-alias-label-primary, CanvasText)", "--lg-paper": "var(--dsw-alias-bg-base, Canvas)", width: "min(480px, calc(100vw - 24px))", maxHeight: "calc(100dvh - 88px)", overflowY: "auto", zIndex: 1000, padding: 16, borderRadius: 10, border: "1px solid #8886", background: "var(--dsw-alias-bg-base, Canvas)", color: "var(--dsw-alias-label-primary, CanvasText)", fontSize: 14, lineHeight: 1.6, whiteSpace: "normal" } },
+				h("strong", { style: { fontSize: 16 } }, "DSH 执行护栏 " + PLUGIN_VERSION), h('button', { type: 'button', 'aria-label': '关闭执行护栏', style: { float: 'right', minHeight: 32, color: 'inherit', background: 'transparent', border: 0, cursor: 'pointer' }, onClick: event => { const details = event.currentTarget.closest('details'); if (details) details.open = false; } }, '关闭'),
+                usage?.coverage ? h('p', { style: { fontSize: 12 } }, '已结束请求 ' + usage.coverage.settled + ' · 有用量 ' + usage.coverage.withUsage + ' · 用量缺失 ' + usage.coverage.missingUsage + '。生成中的请求尚未结算；费用为估算。') : null,
  h('nav', { 'aria-label': '执行护栏模块', style: { display: 'flex', gap: 8, margin: '12px 0' } }, ...[['execution', '执行边界'], ['budget', '循环与预算'], ['records', '统计记录']].map(([key, label]) => h('button', { key, type: 'button', 'aria-pressed': tab === key, onClick: () => setTab(key), style: { minHeight: 44, padding: '6px 10px', font: 'inherit', cursor: 'pointer', color: 'inherit', background: 'transparent', border: 'none', borderBottom: tab === key ? '2px solid currentColor' : '2px solid transparent' } }, label))),
  tab === 'execution' ? h(TaskControlPanel, { sessionId }) : null,
 				h("div", { "aria-live": "polite" }, error || (!data ? "正在读取…" : "")),
@@ -167,7 +168,7 @@ window.__ModuleLoader__.load({
 					h("p", { style: { opacity: .72, margin: "6px 0 0" } }, day.limitLocked ? "上限由插件设置或环境变量指定。" : "零表示不限。仅统计此功能启用后收到的实时用量。"),
 					day.error ? h("p", { role: "status" }, day.error) : null) : null,
 				tab === "records" && day ? h("section", { style: section }, h("strong", null, "消耗构成"), h("div", null, "缓存输入 " + formatTokens(day.cached) + "　其他输入 " + formatTokens(day.uncached)), h("div", null, "输出 " + formatTokens(day.output) + (typeof day.estimatedCostCny === "number" ? "　估算 " + formatCny(day.estimatedCostCny) : "")), h("ol", { style: { paddingLeft: 20, marginBottom: 0 } }, ...day.ranking.map(row => h("li", { key: row.id }, row.label + "：" + formatTokens(row.input) + " token")))) : null,
-				tab !== "execution" ? h("section", { style: section }, h("strong", null, "当前会话的拦截原因"), h("p", { style: { margin: "6px 0" } }, latest ? latest.message + "　累计 " + latest.count + " 次。" : "暂时没有拦截记录。"), data?.recentTools?.length ? h("div", { style: { opacity: .72 } }, "最近工具：" + data.recentTools.map(item => item.tool || "文本输出").join(" → ")) : null) : null);
+				tab !== "execution" ? h("section", { style: section }, h("strong", null, "当前会话的拦截原因"), h("p", { style: { margin: "6px 0" } }, latest ? latest.message + (latest.evidence ? " 已观察 " + latest.evidence.observed + "，规则阈值 " + latest.evidence.limit + "。" : "") + "　累计拦截 " + latest.count + " 次。" : "暂时没有拦截记录。"), data?.recentTools?.length ? h("div", { style: { opacity: .72 } }, "最近工具：" + data.recentTools.map(item => item.tool || "文本输出").join(" → ")) : null) : null);
 		}
 		/**
 		 * Header badge: this session's billed input tokens, re-fetched every
@@ -188,62 +189,11 @@ window.__ModuleLoader__.load({
 					setState(null);
 					return void 0;
 				}
-				let cancelled = false;
-				let inFlight = false;
-				let failures = 0;
-				let delay = POLL_MS;
-				let timer = null;
-				let controller = null;
-
-				/** Re-arm the interval at the current delay; called after every attempt. */
-				const arm = () => {
-					if (cancelled) return;
-					if (timer !== null) window.clearInterval(timer);
-					timer = window.setInterval(() => { void load(); }, delay);
-				};
-
-				const load = async () => {
-					if (cancelled || inFlight) return;
-					inFlight = true;
-					const attempt = new AbortController();
-					controller = attempt;
-					// A hung endpoint never settles the fetch, so the `finally` below would
-					// never run and `inFlight` would stay true forever — abort it instead and
-					// let it take the ordinary failure path.
-					const guard = window.setTimeout(() => { attempt.abort(); }, FETCH_TIMEOUT_MS);
-					try {
-						const response = await fetch(`${USAGE_PATH}?sessionId=${encodeURIComponent(sessionId)}`, {
-							signal: attempt.signal,
-							headers: { accept: "application/json" }
-						});
-						if (!response.ok) throw new Error(`HTTP ${response.status}`);
-						const next = readUsage(await response.json());
-						if (next === null) throw new Error("unusable payload");
-						if (cancelled) return;
-						failures = 0;
-						delay = POLL_MS;
-						setState({ sessionId, data: next });
-					} catch (error) {
-						if (cancelled) return;
-						failures += 1;
-						delay = Math.min(POLL_MS * 2 ** Math.min(failures, 6), POLL_MAX_MS);
-						setState(null);
-						if (DEBUG) console.debug("[loop-guard] usage poll failed", error);
-					} finally {
-						window.clearTimeout(guard);
-						inFlight = false;
-						controller = null;
-						arm();
-					}
-				};
-
-				void load();
-				arm();
-				return () => {
-					cancelled = true;
-					if (timer !== null) window.clearInterval(timer);
-					if (controller !== null) controller.abort();
-				};
+                return pollJson(USAGE_PATH + '?sessionId=' + encodeURIComponent(sessionId), {
+                  interval: payload => ['running', 'waiting-approval', 'stopping'].includes(payload?.execution?.task?.state) ? POLL_MS : 15000,
+                  onData(payload) { const next = readUsage(payload); if (!next) throw new Error('unusable payload'); setState({ sessionId, data: next, stale: false }); },
+                  onError() { setState(old => old?.sessionId === sessionId ? { ...old, stale: true } : null); }
+                });
 			}, [sessionId]);
 
 			// A payload stamped with another session is stale: render nothing instead
@@ -252,6 +202,7 @@ window.__ModuleLoader__.load({
 			if (usage === null) return null;
 			const tripped = usage.trippedTurn || usage.trippedSession || usage.trippedFamily;
 			const reasons = [
+                state?.stale ? "数据暂未更新，当前显示上次成功结果" : null,
 				usage.trippedTurn ? translate("badge.tripped.turn") : null,
 				usage.trippedSession ? translate("badge.tripped.session") : null,
 				usage.trippedFamily ? translate("badge.tripped.family") : null
@@ -308,7 +259,7 @@ window.__ModuleLoader__.load({
 				},
 				children: cells
 			});
-			return react.createElement("details", { className: "dsh-loop-guard-details", style: { position: "relative", display: "inline-block" }, onToggle: event => setDetailsOpen(event.currentTarget.open), onKeyDown: event => { if (event.key === "Escape") { event.currentTarget.open = false; setDetailsOpen(false); } } }, react.createElement("summary", { style: { cursor: "pointer", listStyle: "none" }, "aria-label": "展开预算与拦截详情" }, badge), detailsOpen ? react.createElement(GuardDetails, { sessionId }) : null);
+			return react.createElement("details", { className: "dsh-loop-guard-details", "data-loop-guard-session": sessionId, style: { position: "relative", display: "inline-block" }, onToggle: event => { if (event.target === event.currentTarget) setDetailsOpen(event.currentTarget.open); }, onKeyDown: event => { if (event.key === "Escape") { event.currentTarget.open = false; setDetailsOpen(false); } } }, react.createElement("summary", { style: { cursor: "pointer", listStyle: "none" }, "aria-label": "展开预算与拦截详情" }, badge), detailsOpen ? react.createElement(GuardDetails, { key: sessionId, sessionId, usage }) : null);
 		}
 		//#endregion
 

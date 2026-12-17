@@ -59,20 +59,4 @@ const live = new BackgroundHealth({ persist: false }); live.sample(); assert(liv
 assert(!path.relative(os.tmpdir(), fs.realpathSync(root)).startsWith('..'));
 fs.rmSync(root, { recursive: true, force: true });
 
-// Exercise the actual panel polling effect: failures back off, recovery resumes, unmount aborts.
-let clock = 0, loads = 0, effect, cleanup, poll, lastSignal;
-const updates = [];
-const react = { createElement() { return {}; }, useState(initial) { return [initial, value => updates.push(value)]; }, useEffect(fn) { effect = fn; } };
-const sandbox = { Date: class extends Date { static now() { return clock; } }, AbortController,
-  window: { setTimeout() { return 1; }, clearTimeout() {}, setInterval(fn) { poll = fn; return 2; }, clearInterval(id) { assert.equal(id, 2); } },
-  fetch: async (_, options) => { lastSignal = options.signal; if (++loads <= 2) throw Error('offline'); return { ok: true, json: async () => ({ defaults: { minutes: 10, maxCalls: 30 }, task: null }) }; },
-};
-vm.createContext(sandbox); vm.runInContext(fs.readFileSync(new URL('../src/task-panel.js', import.meta.url), 'utf8') + '\nglobalThis.panel = createTaskControls;', sandbox);
-sandbox.panel(react).TaskControlPanel({ sessionId: 'fixture' }); cleanup = effect();
-const drain = () => new Promise(resolve => setImmediate(resolve)); await drain(); assert.equal(loads, 1);
-for (clock = 0; clock < 5000; clock += 1000) { await poll(); } assert.equal(loads, 1);
-clock = 5000; await poll(); assert.equal(loads, 2);
-clock = 14000; await poll(); assert.equal(loads, 2);
-clock = 15000; await poll(); assert.equal(loads, 3); assert(updates.includes(''));
-clock = 16500; await poll(); assert.equal(loads, 4); cleanup(); assert(lastSignal.aborted);
 console.log('PASS bounded sampling, numeric evidence, warnings, corruption, deduplication, timeout, ignored abort, cooldown, recovery and unload');

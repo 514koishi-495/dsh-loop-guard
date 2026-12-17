@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { classify, behaviorPrompt } from '../lib/execution-policy.js';
+
+process.env.DSH_LOOP_GUARD_NO_PERSIST = '1';
+process.env.DSH_LOOP_GUARD_LOG = '0';
+const entry = process.argv[2] ? pathToFileURL(path.join(path.resolve(process.argv[2]), 'lib/index.js')) : new URL('../lib/index.js', import.meta.url);
+const { apply } = await import(entry);
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-helper-rules-'));
+const project = path.join(home, 'project'), shared = path.join(home, 'Shared Tools');
+fs.mkdirSync(project);
+const previous = process.env.DSH_LOOP_GUARD_HELPER_TOOLS_DIRECTORY;
+const disposers = [];
+function capture(config) {
+  let prompt;
+  const ctx = {
+    on() {}, logger: { info() {}, warn() {} },
+    effect(start) { const dispose = start(); if (typeof dispose === 'function') disposers.push(dispose); },
+    tools: { guard() { return () => {}; } },
+    systemPrompt: { context(value) { prompt = value; return () => {}; } },
+    webServer: { register() { return () => {}; } },
+  };
+  apply(ctx, { persist: 0, cost: 0, log: 0, backgroundHealth: 0, workspace: project, ...config });
+  assert(prompt?.required && prompt.interpolate === false);
+  return prompt.text({ agent: { session: { id: 'helper-rules' } } });
+}
+try {
+  delete process.env.DSH_LOOP_GUARD_HELPER_TOOLS_DIRECTORY;
+  const configured = capture({ helperToolsDirectory: shared });
+  assert(configured.includes(JSON.stringify(shared)), 'Plugin configuration must reach the required context');
+  assert(configured.includes('<shared-directory>/<tool-name>/'));
+  assert(configured.includes('search the shared auxiliary-tool directory'));
+  assert(configured.includes('Project source code, formal project tests'));
+  assert(!fs.existsSync(shared), 'Rendering a rule must not create a folder or execute anything');
+  process.env.DSH_LOOP_GUARD_HELPER_TOOLS_DIRECTORY = path.join(home, 'Environment Tools');
+  const overridden = capture({ helperToolsDirectory: shared });
+  assert(overridden.includes(JSON.stringify(process.env.DSH_LOOP_GUARD_HELPER_TOOLS_DIRECTORY)));
+  assert(!overridden.includes(JSON.stringify(shared)), 'Environment configuration keeps its existing precedence');
+  delete process.env.DSH_LOOP_GUARD_HELPER_TOOLS_DIRECTORY;
+  const portable = capture({});
+  assert(portable.includes('No shared auxiliary-tool directory is configured'));
+  assert(portable.includes('verify the actual DSH application installation directory'));
+  assert(portable.includes('never silently fall back'));
+  assert(!portable.includes(JSON.stringify(shared)), 'Portable default must not hardcode a personal path');
+  const special = 'D:\\Tools\\quote" and\nnewline';
+  assert(behaviorPrompt(null, false, special).includes(JSON.stringify(special)), 'Configured paths remain literal prompt data');
+  assert.equal(classify({ name: 'write', arguments: { file_path: path.join(shared, 'tool', 'run.ps1') } }, project).approval, true);
+  assert.equal(classify({ name: 'glob', arguments: { path: shared, pattern: '**/README.md' } }, project).approval, true);
+  assert.equal(classify({ name: 'read', arguments: { file_path: path.join(shared, 'tool', 'README.md') } }, project).approval, false);
+  assert.equal(classify({ name: 'pwsh', arguments: { command: 'run a shared tool' } }, project).approval, true);
+  assert.equal(classify({ name: 'write', arguments: { file_path: path.join(project, 'main.js') } }, project).approval, false);
+  assert(!fs.existsSync(shared));
+  console.log('PASS shared helper config/environment reach required context; portable fallback, per-tool folders, no side effects, approval boundaries retained');
+} finally {
+  if (previous === undefined) delete process.env.DSH_LOOP_GUARD_HELPER_TOOLS_DIRECTORY;
+  else process.env.DSH_LOOP_GUARD_HELPER_TOOLS_DIRECTORY = previous;
+  for (const dispose of disposers.reverse()) dispose();
+  fs.rmSync(home, { recursive: true, force: true });
+}

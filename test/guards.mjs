@@ -2703,13 +2703,13 @@ const QUOTA_BASE = {
 		diff13(parked, liveBefore)
 	);
 	/**
-	 * 快照是「13 个计数 + id + disposedAt + 4 个豁免/逃生小本子」的**扁平**形状 ——
+	 * 快照是「13 个计数 + id + disposedAt + 4 个豁免/逃生小本子及 2 个用量覆盖字段」的**扁平**形状 ——
 	 * 这条断言就是防「图省事把整个账本对象塞进去」：账本上还有历史、工具签名表之类的
 	 * 大字段，真塞进去这一份存档会立刻涨成几十倍。
 	 */
-	const H2_EXTRA_KEYS = ['quotaExempted', 'escape', 'escapeSig', 'escapeSigUsed'];
+	const H2_EXTRA_KEYS = ['quotaExempted', 'escape', 'escapeSig', 'escapeSigUsed', 'lastAttemptSeq', 'missingUsage'];
 	check(
-		'38.1 快照就是扁平形状：13 个计数 + id + disposedAt + 4 个豁免/逃生小本子，没有把整个账本对象倒进去',
+		'38.1 快照就是扁平形状：13 个计数 + id + disposedAt + 4 个豁免/逃生小本子及 2 个用量覆盖字段，没有把整个账本对象倒进去',
 		parked !== undefined &&
 			typeof parked.disposedAt === 'number' &&
 			parked.disposedAt > 0 &&

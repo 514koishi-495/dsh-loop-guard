@@ -35,7 +35,7 @@ try {
   const privateArgs = approvalPreview({ input: 'private patch body', command: 'private command', code: 'private code' });
   assert(!JSON.stringify(privateArgs).includes('private'));
   const file = path.join(root, 'tasks.json'); let clock = 0;
-  const guard = new ExecutionGuard({ file, now: () => clock, wall: () => clock });
+  const guard = new ExecutionGuard({ file, maxCalls: 30, now: () => clock, wall: () => clock });
   const t = guard.newTask('owner'); const stamp = fs.statSync(file).mtimeMs;
   clock = 60000; guard.save(); assert.equal(fs.statSync(file).mtimeMs, stamp, 'unchanged state must not rewrite the ledger');
   guard.calls.set('call', { task: t.id, token: Symbol('call') });

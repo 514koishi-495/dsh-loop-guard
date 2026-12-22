@@ -4,7 +4,25 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 
-const [action, homeArg, stateFile] = process.argv.slice(2);
+const [action, homeArg, stateFile, preset] = process.argv.slice(2);
+if (preset !== undefined && preset !== 'autonomous') throw Error('Unknown installation preset');
+const autonomous = { executionGuard: 1, operationApproval: 'host', progressMinutes: 10, taskMaxMinutes: 30, taskMaxCalls: 0 };
+function autonomousPatch(raw) {
+  const newline = raw.includes('\r\n') ? '\r\n' : '\n', lines = raw.split(/\r?\n/);
+  const entries = lines.map((line, i) => /^- id:\s*loop-guard\s*$/.test(line) ? i : -1).filter(i => i >= 0);
+  if (entries.length !== 1) throw Error('Autonomous preset requires one explicit loop-guard entry');
+  const start = entries[0], next = lines.findIndex((line, i) => i > start && /^\S/.test(line));
+  const end = next < 0 ? lines.length : next, block = lines.slice(start, end);
+  let config = block.findIndex(line => /^  config:\s*$/.test(line));
+  if (config < 0) { if (block.some(line => /^  config:/.test(line))) throw Error('Inline config must be reviewed before applying preset'); config = block.length; block.push('  config:'); }
+  for (const [key, value] of Object.entries(autonomous)) {
+    const indexes = block.map((line, i) => new RegExp('^    ' + key + ':').test(line) ? i : -1).filter(i => i >= 0);
+    if (indexes.length > 1) throw Error('Duplicate setting: ' + key);
+    const line = '    ' + key + ': ' + value;
+    if (indexes.length) block[indexes[0]] = line; else block.splice(config + 1, 0, line);
+  }
+  return [...lines.slice(0, start), ...block, ...lines.slice(end)].join(newline);
+}
 const source = fs.realpathSync(new URL('../', import.meta.url));
 const home = fs.realpathSync(homeArg || path.join(os.homedir(), '.dsh'));
 if (!stateFile || !['prepare', 'activate', 'rollback'].includes(action)) throw Error('prepare/activate/rollback, DSH home and state file are required');
@@ -21,6 +39,7 @@ if (action === 'prepare') {
   const files = [...new Set(git.stdout.split('\0').filter(Boolean))]; for (const f of files) inside(source, path.resolve(source, f));
   const originalPatch = fs.readFileSync(patch, 'utf8');
   const preservePatch = /^- id:\s*loop-guard\s*$/m.test(originalPatch);
+  if (preset === 'autonomous' && preservePatch) autonomousPatch(originalPatch);
   const backup = inside(home, path.join(home, 'backups', 'loop-guard-v2-' + new Date().toISOString().slice(0, 10).replaceAll('-', '') + '-' + randomUUID().slice(0, 8))); fs.mkdirSync(backup, { recursive: true });
   const before = targets.map((target, i) => {
     if (fs.lstatSync(target).isSymbolicLink()) throw Error('Expected physical installation directories');
@@ -30,8 +49,8 @@ if (action === 'prepare') {
   fs.copyFileSync(patch, path.join(backup, 'cordis.patch.yml'));
   for (const name of ['package.json', 'pnpm-lock.yaml']) fs.copyFileSync(path.join(home, 'profiles/desktop', name), path.join(backup, name));
   for (const name of fs.readdirSync(home).filter(n => /^loop-guard-state.*\.json(?:\.daily\.json|\.tasks\.json|\.health\.json)?$/.test(n))) fs.copyFileSync(path.join(home, name), path.join(backup, name));
-  const state = { home, targets, backup, files, patch, patchHash: hash(patch), preservePatch, before, phase: 'prepared' }; atomic(stateFile, JSON.stringify(state, null, 2));
-  console.log(JSON.stringify({ phase: state.phase, backup, files: files.length }));
+  const state = { home, targets, backup, files, patch, patchHash: hash(patch), preservePatch, preset: preset || null, before, phase: 'prepared' }; atomic(stateFile, JSON.stringify(state, null, 2));
+  console.log(JSON.stringify({ phase: state.phase, backup, files: files.length, ...(preset === 'autonomous' ? { preset: autonomous } : {}) }));
 } else {
   const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); if (state.home !== home || JSON.stringify(state.targets) !== JSON.stringify(targets)) throw Error('Deployment state does not match targets');
   inside(home, state.backup);
@@ -39,7 +58,8 @@ if (action === 'prepare') {
     if (state.phase !== 'prepared' || hash(patch) !== state.patchHash || state.before.some(b => hash(path.join(b.target, 'package.json')) !== b.manifest || hash(path.join(b.target, 'lib/index.js')) !== b.main)) throw Error('Installation changed since backup; refusing overwrite');
     if (state.before.some(b => b.files && Object.entries(b.files).some(([f, expected]) => fileHash(inside(b.target, path.resolve(b.target, f))) !== expected))) throw Error('Plugin files changed since backup; refusing overwrite');
     for (const target of targets) for (const relative of state.files) atomic(inside(target, path.resolve(target, relative)), fs.readFileSync(path.join(source, relative)));
-    if (!state.preservePatch) atomic(patch, fs.readFileSync(path.join(state.backup, 'cordis.patch.yml'), 'utf8') + '\n# loop-guard v2 personal preset\n- id: loop-guard\n  config:\n    executionGuard: 1\n    taskMaxMinutes: 10\n    taskMaxCalls: 30\n    chinesePreset: 1\n');
+    if (!state.preservePatch) atomic(patch, fs.readFileSync(path.join(state.backup, 'cordis.patch.yml'), 'utf8') + '\n# loop-guard v2 personal preset\n- id: loop-guard\n  config:\n    executionGuard: 1\n    operationApproval: host\n    progressMinutes: 10\n    taskMaxMinutes: 30\n    taskMaxCalls: 0\n    chinesePreset: 1\n');
+    else if (state.preset === 'autonomous') atomic(patch, autonomousPatch(fs.readFileSync(path.join(state.backup, 'cordis.patch.yml'), 'utf8')));
     state.phase = 'activated';
   } else {
     for (let i = 0; i < targets.length; i++) fs.cpSync(path.join(state.backup, 'copy-' + i), targets[i], { recursive: true });

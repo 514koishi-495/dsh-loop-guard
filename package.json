@@ -1,6 +1,6 @@
 {
   "name": "dsh-loop-guard",
-  "version": "2.0.0-rc.7",
+  "version": "2.0.0-rc.9",
   "description": "DSH 执行护栏：任务边界与运行时限、单次操作审批、循环止损、交付检查和事实记录",
   "type": "module",
   "main": "lib/index.js",
@@ -12,6 +12,8 @@
     "build": "node tools/build-client.mjs",
     "test": "node test/run.mjs",
     "test:host": "node test/host-acceptance.mjs",
+    "test:approval-ui": "node test/approval-ui.mjs",
+    "test:progress-host": "node test/progress-host.mjs",
     "prepack": "node tools/build-client.mjs"
   },
   "repository": {

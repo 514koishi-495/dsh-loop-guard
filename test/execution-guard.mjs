@@ -11,7 +11,7 @@ let count = 0;
 const test = async (name, fn) => { await fn(); count++; console.log('PASS ' + name); };
 function fixture(options = {}) {
   let time = 0;
-  const guard = new ExecutionGuard({ persist: false, workspace: dir, now: () => time, wall: () => time, ...options }); guard.ready = guard.webReady = true;
+  const guard = new ExecutionGuard({ persist: false, maxMs: 600000, maxCalls: 30, operationApproval: 'strict', progressMinutes: 0, workspace: dir, now: () => time, wall: () => time, ...options }); guard.ready = guard.webReady = true;
   const agent = { id: 'root', session: { id: 'root' }, status: 'running', cancellations: [], cancel(cause, options) { this.cancellations.push({ cause, options }); } };
   guard.userInput(agent, { source: { kind: 'user' } }); guard.preStep({ agent });
   let id = 0;
@@ -59,7 +59,7 @@ try {
     const controller = new AbortController(), second = { ...f.exec('pwsh', { command: 'unapproved' }), signal: controller.signal }; const waiting = f.guard.prepare(second); controller.abort(); assert.equal((await waiting).kind, 'deny'); assert.equal(f.guard.pending.size, 0);
   });
   await test('human waiting pauses only when every running family member waits', async () => {
-    const f = fixture(); f.advance(1000); const e = f.exec('bash', { command: 'needs approval' }); const p = f.guard.prepare(e); f.advance(120000); assert.equal(f.task().elapsedMs, 1000);
+    const f = fixture(); f.advance(1000); const e = f.exec('bash', { command: 'needs approval' }); const p = f.guard.prepare(e); f.advance(12 * 60000); assert.equal(f.task().elapsedMs, 1000); assert.equal(f.task().state, 'waiting-approval');
     const child = { ...f.agent, session: { id: 'child', header: { origin: 'subagent', parentSession: 'root' } } }; f.guard.attach(child.session); f.guard.preStep({ agent: child }); f.advance(1000); assert.equal(f.task().elapsedMs, 2000);
     const ticket = [...f.guard.pending.values()][0]; ticket.finish(false); await p;
   });

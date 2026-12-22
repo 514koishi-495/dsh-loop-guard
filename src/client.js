@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
 		Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 
 		let react = require("react");
+		let reactDom = require("react-dom");
 		let react_jsx_runtime = require("react/jsx-runtime");
 
 		//#region constants
@@ -139,10 +140,18 @@ window.__ModuleLoader__.load({
 
 		//#region badge component
 		/* TASK_CONTROLS */
-		function GuardDetails({ sessionId, usage }) {
+		// Body portals avoid header clipping, inherited transparency and click handlers.
+		function showGuardSurface(node) {
+			if (!node) return;
+			for (const [key, value] of Object.entries({ 'background-color': 'Canvas', 'background-image': 'none', color: 'CanvasText', opacity: '1', 'pointer-events': 'auto' })) node.style.setProperty(key, value, 'important');
+			if (!node.matches(':popover-open')) node.showPopover?.();
+		}
+		const stopSurfaceEvent = event => event.stopPropagation();
+		function GuardDetails({ sessionId, usage, onClose }) {
 			const h = react.createElement;
 			const [data, setData] = react.useState(null), [error, setError] = react.useState(""), [limit, setLimit] = react.useState(null), [saving, setSaving] = react.useState(false);
 			const [tab, setTab] = react.useState("execution");
+			react.useEffect(() => { if (usage?.execution?.task?.pending) setTab('execution'); }, [sessionId, usage?.execution?.task?.approvalKey]);
 			react.useEffect(() => {
                 return pollJson('/api/loop-guard/details?sessionId=' + encodeURIComponent(sessionId), {
                   interval: 5000,
@@ -157,8 +166,8 @@ window.__ModuleLoader__.load({
 			};
 			const section = { margin: "12px 0 0", paddingTop: 10, borderTop: "1px solid #8884" };
 			const day = data?.daily, latest = data?.notices?.slice(-1)[0];
-			return h("div", { role: "region", "aria-label": "预算与拦截详情", popover: "manual", ref: node => { if (node && !node.matches(":popover-open")) node.showPopover?.(); }, style: { position: "fixed", left: "auto", bottom: "auto", margin: 0, right: 12, top: 64, boxSizing: "border-box", "--lg-border": "var(--dsw-alias-border-primary, #8886)", "--lg-ink": "var(--dsw-alias-label-primary, CanvasText)", "--lg-paper": "var(--dsw-alias-bg-base, Canvas)", width: "min(480px, calc(100vw - 24px))", maxHeight: "calc(100dvh - 88px)", overflowY: "auto", zIndex: 1000, padding: 16, borderRadius: 10, border: "1px solid #8886", background: "var(--dsw-alias-bg-base, Canvas)", color: "var(--dsw-alias-label-primary, CanvasText)", fontSize: 14, lineHeight: 1.6, whiteSpace: "normal" } },
-				h("strong", { style: { fontSize: 16 } }, "DSH 执行护栏 " + PLUGIN_VERSION), h('button', { type: 'button', 'aria-label': '关闭执行护栏', style: { float: 'right', minHeight: 32, color: 'inherit', background: 'transparent', border: 0, cursor: 'pointer' }, onClick: event => { const details = event.currentTarget.closest('details'); if (details) details.open = false; } }, '关闭'),
+			return h("div", { className: 'dsh-loop-guard-panel', role: "region", "aria-label": "预算与拦截详情", popover: "manual", ref: showGuardSurface, onClick: stopSurfaceEvent, onPointerDown: stopSurfaceEvent, onKeyDown: event => { event.stopPropagation(); if (event.key === 'Escape') onClose(); }, style: { position: "fixed", left: "auto", bottom: "auto", margin: 0, right: 12, top: 64, boxSizing: "border-box", colorScheme: 'light dark', "--lg-border": "#8886", "--lg-ink": "CanvasText", "--lg-paper": "Canvas", width: "min(480px, calc(100vw - 24px))", maxHeight: "calc(100dvh - 88px)", overflowY: "auto", overscrollBehavior: 'contain', zIndex: 1000, padding: 16, borderRadius: 10, border: "1px solid #8886", boxShadow: '0 12px 40px #0006', background: "Canvas", color: "CanvasText", fontSize: 14, lineHeight: 1.6, whiteSpace: "normal", textAlign: 'left' } },
+				h("strong", { style: { fontSize: 16 } }, "DSH 执行护栏 " + PLUGIN_VERSION), h('button', { type: 'button', 'aria-label': '关闭执行护栏', style: { float: 'right', minHeight: 32, color: 'inherit', background: 'transparent', border: 0, cursor: 'pointer' }, onClick: onClose }, '关闭'),
                 usage?.coverage ? h('p', { style: { fontSize: 12 } }, '已结束请求 ' + usage.coverage.settled + ' · 有用量 ' + usage.coverage.withUsage + ' · 用量缺失 ' + usage.coverage.missingUsage + '。生成中的请求尚未结算；费用为估算。') : null,
  h('nav', { 'aria-label': '执行护栏模块', style: { display: 'flex', gap: 8, margin: '12px 0' } }, ...[['execution', '执行边界'], ['budget', '循环与预算'], ['records', '统计记录']].map(([key, label]) => h('button', { key, type: 'button', 'aria-pressed': tab === key, onClick: () => setTab(key), style: { minHeight: 44, padding: '6px 10px', font: 'inherit', cursor: 'pointer', color: 'inherit', background: 'transparent', border: 'none', borderBottom: tab === key ? '2px solid currentColor' : '2px solid transparent' } }, label))),
  tab === 'execution' ? h(TaskControlPanel, { sessionId }) : null,
@@ -237,7 +246,8 @@ window.__ModuleLoader__.load({
 				cells.push(react_jsx_runtime.jsxs("span", { children: [translate("badge.cost"), " ", formatCny(cost.cny)] }, "cost"));
 			}
 			const task = usage.execution?.task;
- if (usage.execution) cells.push(react_jsx_runtime.jsx('span', { children: ' · ' + (usage.execution.ready ? task ? (taskStates[task.state] || task.state) + ' ' + elapsedText(task.elapsedMs) + '/' + elapsedText(task.maxMs) + ' · ' + task.calls + '/' + task.maxCalls + ' 次' + (task.currentTool ? ' · ' + task.currentTool : '') + (task.pending ? ' · 待审批 ' + task.pending : '') : '等待新任务' : '执行保护不可用') }, 'execution'));
+ if (usage.execution) cells.push(react_jsx_runtime.jsx('span', { children: ' · ' + (usage.execution.ready ? task ? (taskStates[task.state] || task.state) + ' ' + elapsedText(task.elapsedMs) + (task.maxMs ? '/' + elapsedText(task.maxMs) : '') + ' · ' + task.calls + (task.maxCalls ? '/' + task.maxCalls : '') + ' 次' + (task.currentTool ? ' · ' + task.currentTool : '') + (task.pending ? ' · 待审批 ' + task.pending : '') : '等待新任务' : '执行保护不可用') }, 'execution'));
+ if (usage.execution?.replyWatch?.enabled && task && task.state === 'running') cells.push(react_jsx_runtime.jsx('span', { children: ' · 下次汇报 ' + elapsedText(usage.execution.replyWatch.nextReportMs || 0) }, 'progress-reply'));
  if (usage.backgroundWarning) cells.push(react_jsx_runtime.jsx('span', { children: ' · 后台健康提醒' }, 'background-health'));
  const badge = react_jsx_runtime.jsx("span", {
 				className: "dsh-loop-guard-badge",
@@ -259,7 +269,19 @@ window.__ModuleLoader__.load({
 				},
 				children: cells
 			});
-			return react.createElement("details", { className: "dsh-loop-guard-details", "data-loop-guard-session": sessionId, style: { position: "relative", display: "inline-block" }, onToggle: event => { if (event.target === event.currentTarget) setDetailsOpen(event.currentTarget.open); }, onKeyDown: event => { if (event.key === "Escape") { event.currentTarget.open = false; setDetailsOpen(false); } } }, react.createElement("summary", { style: { cursor: "pointer", listStyle: "none" }, "aria-label": "展开预算与拦截详情" }, badge), detailsOpen ? react.createElement(GuardDetails, { key: sessionId, sessionId, usage }) : null);
+			const pending = task?.pending || 0;
+			const checkpoint = usage.execution?.replyWatch?.checkpoint;
+			const progressNotice = checkpoint && ['waiting-tool', 'settling', 'queued', 'replying', 'failed'].includes(checkpoint.phase);
+			const portal = content => reactDom.createPortal(content, document.body);
+			return react.createElement("details", { className: "dsh-loop-guard-details", open: detailsOpen, "data-loop-guard-session": sessionId, style: { position: "relative", display: "inline-block" }, onToggle: event => { if (event.target === event.currentTarget) setDetailsOpen(event.currentTarget.open); }, onKeyDown: event => { if (event.key === "Escape") { event.currentTarget.open = false; setDetailsOpen(false); } } }, react.createElement("summary", { style: { cursor: "pointer", listStyle: "none" }, "aria-label": "展开预算与拦截详情" }, badge),
+				pending && !detailsOpen ? portal(react.createElement('aside', { key: sessionId, className: 'dsh-loop-guard-approval-notice', role: 'alert', popover: 'manual', ref: showGuardSurface, onClick: stopSurfaceEvent, onPointerDown: stopSurfaceEvent, style: { position: 'fixed', inset: 'auto 12px 96px auto', margin: 0, width: 'min(380px, calc(100vw - 24px))', boxSizing: 'border-box', padding: 16, border: '2px solid #b65b00', borderRadius: 10, colorScheme: 'light dark', boxShadow: '0 8px 32px #0006', fontSize: 14, lineHeight: 1.6, whiteSpace: 'normal' } },
+					react.createElement('strong', null, '等待你审批 · ' + pending + ' 项'),
+					react.createElement('p', { style: { margin: '6px 0 12px' } }, state?.stale ? '连接暂未更新，请打开面板核对审批状态。' : '有操作正在等你确认，尚未执行。'),
+					react.createElement('button', { type: 'button', onClick: () => setDetailsOpen(true), style: { minHeight: 44, padding: '8px 16px', border: 0, borderRadius: 6, background: '#a64b00', color: '#fff', font: 'inherit', cursor: 'pointer' } }, '查看并审批')) ) : null,
+				progressNotice && !pending && !detailsOpen ? portal(react.createElement('aside', { key: 'progress-' + sessionId, className: 'dsh-loop-guard-progress-notice', role: 'status', popover: 'manual', ref: showGuardSurface, onClick: stopSurfaceEvent, onPointerDown: stopSurfaceEvent, style: { position: 'fixed', inset: 'auto 12px 96px auto', margin: 0, width: 'min(380px, calc(100vw - 24px))', boxSizing: 'border-box', padding: 16, border: '1px solid #8886', borderRadius: 10, colorScheme: 'light dark', boxShadow: '0 8px 32px #0006', fontSize: 14, lineHeight: 1.6, whiteSpace: 'normal' } },
+					react.createElement('strong', null, checkpoint.kind === 'final' ? '本轮正在收尾' : '任务进展回复'), react.createElement('p', null, checkpoint.notice),
+					react.createElement('button', { type: 'button', onClick: () => setDetailsOpen(true), style: { minHeight: 40, padding: '6px 12px', font: 'inherit', cursor: 'pointer' } }, '查看任务状态'))) : null,
+				detailsOpen ? portal(react.createElement(GuardDetails, { key: sessionId, sessionId, usage, onClose: () => setDetailsOpen(false) })) : null);
 		}
 		//#endregion
 

@@ -22,7 +22,7 @@ fs.writeFileSync(path.join(fixture, 'index.js'), fixtureSource);
 fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify({ name: 'loop-guard-acceptance', version: '1.0.0', type: 'module', main: 'index.js', dsh: { bundle: { patch: './cordis.patch.yml' } } }));
 fs.writeFileSync(path.join(fixture, 'cordis.patch.yml'), '- insert:\n    - id: loop-guard-acceptance\n      name: loop-guard-acceptance\n');
 fs.writeFileSync(path.join(profile, 'package.json'), JSON.stringify({ name: 'dsh-profile-desktop', private: true, dependencies: { 'loop-guard-acceptance': '1.0.0', 'dsh-loop-guard': pluginVersion }, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'loop-guard-acceptance', 'dsh-loop-guard'] } } }));
-fs.writeFileSync(path.join(profile, 'cordis.patch.yml'), ['llm-deepseek-account', 'llm-deepseek', 'llm-deepseek-api-key', 'session-telemetry-otel', 'desktop-product-telemetry', 'product-analytics'].map(id => `- id: ${id}\n  disabled: true\n`).join('') + '- id: loop-guard\n  config:\n    workspace: ' + JSON.stringify(workspace) + '\n    chinesePreset: 1\n');
+fs.writeFileSync(path.join(profile, 'cordis.patch.yml'), ['llm-deepseek-account', 'llm-deepseek', 'llm-deepseek-api-key', 'session-telemetry-otel', 'desktop-product-telemetry', 'product-analytics'].map(id => `- id: ${id}\n  disabled: true\n`).join('') + '- id: loop-guard\n  config:\n    operationApproval: strict\n    progressMinutes: 0\n    workspace: ' + JSON.stringify(workspace) + '\n    chinesePreset: 1\n');
 fs.writeFileSync(path.join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\nnodeLinker: hoisted\nautoInstallPeers: false\n');
 const includeProfile = process.env.DSH_TEST_PLUGIN_PROFILE;
 let includedPlugins = [];
@@ -83,6 +83,7 @@ try {
   assert(health.enabled && health.latest.rss > 0 && health.intervalSeconds === 60 && health.sampleCount <= 60);
   assert.equal(health.requests.registered, 0);
   await page.getByText('后台健康 · 采样正常', { exact: true }).click();
+  await page.getByText('高级：调整本轮上限与工作区', { exact: true }).click();
   try { await page.getByRole('button', { name: '确认开始新任务', exact: true }).click({ timeout: 3000 }); }
   catch (e) {
     if (await page.locator('.dsh-loop-guard-details').getAttribute('open') !== null) throw e;

@@ -25,12 +25,14 @@ fs.writeFileSync(path.join(profile, 'package.json'), JSON.stringify({ name: 'dsh
 fs.writeFileSync(path.join(profile, 'cordis.patch.yml'), ['llm-deepseek-account', 'llm-deepseek', 'llm-deepseek-api-key', 'session-telemetry-otel', 'desktop-product-telemetry', 'product-analytics'].map(id => `- id: ${id}\n  disabled: true\n`).join('') + '- id: loop-guard\n  config:\n    operationApproval: strict\n    progressMinutes: 0\n    workspace: ' + JSON.stringify(workspace) + '\n    chinesePreset: 1\n');
 fs.writeFileSync(path.join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\nnodeLinker: hoisted\nautoInstallPeers: false\n');
 const includeProfile = process.env.DSH_TEST_PLUGIN_PROFILE;
+const fullProfile = process.env.DSH_TEST_FULL_PROFILE === '1';
 let includedPlugins = [];
 if (includeProfile) {
   const original = JSON.parse(fs.readFileSync(path.join(includeProfile, 'package.json'), 'utf8'));
-  const selected = (process.env.DSH_TEST_PLUGIN_SET || '').split(',').filter(Boolean);
-  if (!selected.length || selected.some(name => !['cc-safety-net', 'dsh-ops', 'dsh-context'].includes(name)) || process.env.DSH_TEST_BLOCK_LOCAL_SERVICES !== '1') throw Error('Compatibility tests require an explicit reviewed plugin subset and local-service blocking.');
-  for (const dependency of selected) {
+  const selected = fullProfile ? original.dsh.profile.bundles.filter(name => !name.startsWith('@deepseek-ai/') && name !== 'dsh-loop-guard') : (process.env.DSH_TEST_PLUGIN_SET || '').split(',').filter(Boolean);
+  if (!selected.length || !fullProfile && selected.some(name => !['cc-safety-net', 'dsh-ops', 'dsh-context'].includes(name)) || process.env.DSH_TEST_BLOCK_LOCAL_SERVICES !== '1') throw Error('Compatibility tests require an explicit reviewed plugin subset or full-profile mode, and local-service blocking.');
+  if (fullProfile) fs.cpSync(path.join(includeProfile, 'node_modules'), path.join(profile, 'node_modules'), { recursive: true, force: false, dereference: false });
+  for (const dependency of fullProfile ? [] : selected) {
     if (dependency === 'dsh-loop-guard') continue;
     const target = path.join(profile, 'node_modules', dependency); fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.symlinkSync(fs.realpathSync(path.join(includeProfile, 'node_modules', dependency)), target, 'junction');
@@ -45,25 +47,25 @@ const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('
 const system = process.env.SystemRoot || 'C:/Windows', nodeBin = path.join(resources, 'runtime/bin'), app = path.join(archive, 'dsh');
 const host = spawn(path.join(install, 'DeepSeek Harness.exe'), ['--expose-internals', '--import', pathToFileURL(path.join(root, 'test/offline-host.mjs')).href, path.join(app, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js'), app, profile, runtime, path.join(runtime, 'dependencies/pnpm/bin/pnpm.mjs'), nodeBin], {
   cwd: profile, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-  env: { SystemRoot: system, WINDIR: system, ComSpec: path.join(system, 'System32/cmd.exe'), PATH: [nodeBin, path.join(system, 'System32'), system].join(path.delimiter), USERPROFILE: run, APPDATA: path.join(run, 'Roaming'), LOCALAPPDATA: path.join(run, 'Local'), TEMP: path.join(run, 'Temp'), TMP: path.join(run, 'Temp'), ELECTRON_RUN_AS_NODE: '1', DSH_HOME: home, DSH_SURFACE: 'desktop', DSH_DESKTOP_INSTALL: install, DSH_TEST_WORKSPACE: workspace, DSH_TEST_RUNTIME_MODULES: path.join(app, 'node_modules/@deepseek-ai'), DSH_LOOP_GUARD_STATE_FILE: path.join(run, 'guard-state.json'), DSH_TEST_BLOCK_LOCAL_SERVICES: includeProfile ? '1' : '0', DSH_TEST_RESTRICT_TOOLS: includeProfile ? '1' : '0', HINDSIGHT_API_URL: 'http://127.0.0.1:9' },
+  env: { SystemRoot: system, WINDIR: system, ComSpec: path.join(system, 'System32/cmd.exe'), PATH: [nodeBin, path.join(system, 'System32'), system].join(path.delimiter), USERPROFILE: run, APPDATA: path.join(run, 'Roaming'), LOCALAPPDATA: path.join(run, 'Local'), TEMP: path.join(run, 'Temp'), TMP: path.join(run, 'Temp'), ELECTRON_RUN_AS_NODE: '1', DSH_HOME: home, DSH_SURFACE: 'desktop', DSH_DESKTOP_INSTALL: install, DSH_TEST_WORKSPACE: workspace, DSH_TEST_RUNTIME_MODULES: path.join(app, 'node_modules/@deepseek-ai'), DSH_LOOP_GUARD_STATE_FILE: path.join(run, 'guard-state.json'), DSH_TEST_BLOCK_LOCAL_SERVICES: includeProfile ? '1' : '0', DSH_TEST_RESTRICT_TOOLS: includeProfile ? '1' : '0', DSH_TEST_FULL_PROFILE: fullProfile ? '1' : '0', HINDSIGHT_API_URL: 'http://127.0.0.1:9' },
 });
 let log = ''; for (const stream of [host.stdout, host.stderr]) { stream.setEncoding('utf8'); stream.on('data', data => { log = (log + data).slice(-16000); }); }
 const exited = new Promise(resolve => host.once('exit', resolve));
 const timeout = (promise, ms, label) => { let timer; return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), ms); })]).finally(() => clearTimeout(timer)); };
 const desktopSecret = randomBytes(32).toString('base64url');
 const ready = new Promise((resolve, reject) => { host.once('error', reject); host.once('exit', code => reject(new Error('Host exited ' + code))); host.on('message', msg => { if (msg?.type === 'starting') host.send({ type: 'desktop-auth', secret: desktopSecret }); if (msg?.type === 'ready') resolve(msg.url); if (msg?.type === 'fatal') reject(new Error(msg.diagnostic?.message || msg.message)); }); });
-let browser, page; const browserErrors = [];
+let browser, page; const browserErrors = [], consoleErrors = [];
 try {
   const base = new URL(await timeout(ready, 35000, 'Isolated host startup timed out'));
   const require = createRequire(import.meta.url), { chromium } = require(process.env.DSH_TEST_PLAYWRIGHT || 'playwright');
-  browser = await chromium.launch({ headless: true, ...(process.env.DSH_TEST_CHROME ? { executablePath: process.env.DSH_TEST_CHROME } : {}), args: ['--disable-background-networking', '--disable-component-update', '--disable-sync'] });
+  browser = await chromium.launch({ headless: true, ...(process.env.DSH_TEST_CHROME ? { executablePath: process.env.DSH_TEST_CHROME } : {}), args: ['--disable-background-networking', '--disable-component-update', '--disable-sync', '--mute-audio'] });
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
   await context.addCookies([{ name: 'dsh-desktop-session', value: desktopSecret, url: base.origin, httpOnly: true, sameSite: 'Strict' }]);
   await context.addInitScript(chosen => { globalThis.__DSH_DIRECTORY_PICKER__ = { pick: async () => chosen }; }, workspace);
   await context.route('**/*', route => { const url = new URL(route.request().url()); return url.origin === base.origin || ['data:', 'blob:'].includes(url.protocol) ? route.continue() : route.abort(); });
   await context.routeWebSocket('**/*', socket => { const url = new URL(socket.url()); if (url.protocol === 'ws:' && url.host === base.host) socket.connectToServer(); else socket.close(); });
   page = await context.newPage(); page.setDefaultTimeout(10000); const errors = browserErrors; page.on('pageerror', e => errors.push(e.message));
-  page.on('console', msg => { if (msg.type() === 'error') browserErrors.push(msg.text().slice(0, 500)); });
+  page.on('console', msg => { if (msg.type() === 'error') { consoleErrors.push(msg.text().slice(0, 500)); if (!fullProfile) browserErrors.push(msg.text().slice(0, 500)); } });
   await page.goto(base.href, { waitUntil: 'domcontentloaded', timeout: 15000 });
   if (await page.getByText(/^(预览版说明|Preview (Release )?Notice)$/i).waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)) await page.getByRole('button', { name: /^(继续|Continue)$/ }).click();
   await page.getByRole('button', { name: /^(Add workspace|添加工作区)$/i }).first().click({ timeout: 12000 });
@@ -75,6 +77,7 @@ try {
 
   const api = (route, body) => page.evaluate(async ({ route, body }) => { const response = await fetch(route, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) } : { signal: AbortSignal.timeout(10000) }); return { status: response.status, body: await response.json() }; }, { route, body });
   const fixtureState = await api('/loop-guard-acceptance'); assert(fixtureState.body.sessionId); assert.equal(fixtureState.body.settingsSchema, true, "Host-resolved settings schema must be available"); const sessionId = fixtureState.body.sessionId; assert.equal(await page.locator('.dsh-loop-guard-details').getAttribute('data-loop-guard-session'), sessionId);
+  if (fullProfile) assert.deepEqual(fixtureState.body.pluginInventory.entries.filter(entry => entry.enabled && entry.fiberPhase !== 'active'), [], 'Every enabled full-profile entry must be active');
   await page.locator('.dsh-loop-guard-details > summary').click({ timeout: 12000 });
   await page.getByText('执行保护已就绪', { exact: true }).waitFor({ timeout: 10000 });
   await page.getByText('后台健康 · 采样正常', { exact: true }).click();
@@ -150,6 +153,7 @@ try {
   assert.deepEqual(errors, []); assert.equal(hash(archive), before);
   const report = { hostVersion: fixtureState.body.hostVersion, pluginVersion, includedPlugins, opsRead, offline: true, nativePipeline: true, ordinaryRead: true, settingsSchema: fixtureState.body.settingsSchema, applyPatch: patchVerified, panelApproval: true, finalGuardSurvivesWaterfallBypass: true, cooperativeStop: true, ownedBackgroundJobKilled: backgroundJobId !== null, ptcPipeline: ptcVerified, dailySettings: true, threeModules: true, diagnosticExport: true, browserErrors: errors, archiveUnchanged: true, screenshots: run, limitations: ['Synthetic tool calls; no live model or account used.', 'Interruption reply-and-resume is a prompt contract; live model behavior remains unverified.', ...(ptcVerified ? [] : ['PTC runtime was not available in this isolated profile.']), ...(backgroundJobId ? [] : ['Native pwsh is hidden by the tested plugin configuration; native background kill is covered by the baseline profile.']), 'Non-cooperative third-party tools cannot be forcibly stopped in-process.'] };
   report.backgroundHealth = { liveSample: true, panel: true, optInRequests: true };
+  if (fullProfile) { report.fullProfile = true; report.consoleErrors = consoleErrors.slice(0, 50); report.pluginInventory = fixtureState.body.pluginInventory; }
   fs.writeFileSync(path.join(run, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2));
 } catch (e) { console.error(e.stack); console.error(JSON.stringify(browserErrors)); if (page) { await page.screenshot({ path: path.join(run, 'failure.png') }).catch(() => {}); fs.writeFileSync(path.join(run, 'failure.txt'), await page.locator('body').innerText().catch(() => 'unavailable')); } console.error(log.slice(-10000).replace(/([?&](?:token|api_key|access_token)=)[^&\s"']+/gi, '$1[redacted]')); console.error('Artifacts: ' + run); process.exitCode = 1; }
 finally { await browser?.close(); if (host.exitCode === null && host.signalCode === null) { if (host.connected) host.send({ type: 'shutdown' }, () => {}); await timeout(exited, 7000, 'Host shutdown timeout').catch(() => host.kill()); } }

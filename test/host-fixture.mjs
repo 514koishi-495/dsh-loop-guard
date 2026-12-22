@@ -7,10 +7,15 @@ const { createScope } = await import(pathToFileURL(path.join(modules, 'dsh-scope
 const { ToolStep } = await import(pathToFileURL(path.join(modules, 'dsh-tools/lib/pipeline.js')).href);
 const { PtcToolRegistry } = await import(pathToFileURL(path.join(modules, 'dsh-tool-registry-ptc/lib/index.js')).href);
 const { defineTool } = await import(pathToFileURL(path.join(modules, 'dsh-tools/lib/index.js')).href);
+const { readPluginInventory } = await import(pathToFileURL(path.join(modules, 'dsh-host-plugin-inventory/lib/index.js')).href);
 const guardPlugin = await import('dsh-loop-guard');
 export const name = 'loop-guard-acceptance';
 export const inject = ['tools', 'webServer'];
 export function apply(ctx) {
+  const compactInventory = async () => {
+    const inventory = await readPluginInventory(ctx, (specifier, parentURL) => ctx.get('pluginPackages')?.metaOf(specifier, parentURL));
+    return { entries: inventory.entries.map(({ entryId, moduleName, enabled, fiberPhase }) => ({ entryId, moduleName, enabled, fiberPhase })), managementAvailable: inventory.managementAvailable };
+  };
   let agent, sequence = 0, executions = 0, bypass = false;
   let ptc, ptcAgent;
   ctx.on('agent/created', payload => {
@@ -30,7 +35,7 @@ export function apply(ctx) {
   }));
   ctx.webServer.register({ kind: 'exact', path: '/loop-guard-acceptance', handler: async (req, res) => {
     if (req.method === 'GET') {
-      return sendJson(res, 200, { settingsSchema: !!guardPlugin.Config, hostVersion: JSON.parse(fs.readFileSync(path.join(modules, '../../package.json'), 'utf8')).version, sessionId: agent?.session.id || null, executions, ptcLanguage: agent?.ctx.get('ptcRuntime')?.language || null, tools: agent ? agent.ctx.tools.getAll(agent).map(t => t.name) : [] });
+      return sendJson(res, 200, { settingsSchema: !!guardPlugin.Config, hostVersion: JSON.parse(fs.readFileSync(path.join(modules, '../../package.json'), 'utf8')).version, sessionId: agent?.session.id || null, executions, ptcLanguage: agent?.ctx.get('ptcRuntime')?.language || null, tools: agent ? agent.ctx.tools.getAll(agent).map(t => t.name) : [], ...(process.env.DSH_TEST_FULL_PROFILE === '1' ? { pluginInventory: await compactInventory() } : {}) });
     }
     try {
       const input = await readJson(req);

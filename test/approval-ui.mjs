@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { openAsar } from './host-artifact.mjs';
 import { ExecutionGuard } from '../lib/execution-guard.js';
+import { BackgroundHealth } from '../lib/background-health.js';
 
 const install = process.env.DSH_TEST_INSTALL || process.argv[2];
 const chrome = process.env.DSH_TEST_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -119,17 +120,57 @@ try {
   await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
   await until(async () => (await evaluate(`getComputedStyle(document.querySelector('.dsh-loop-guard-panel')).backgroundColor`)) === 'rgb(18, 18, 18)', 'Dark mode must retain an opaque background');
   guard.operationApproval = 'host'; guard.maxCalls = 0; guard.progressWatch.limitMs = 600000;
-  guard.action({ action: 'extend', sessionId: agent.session.id, taskId: guard.current(agent.session.id).id, minutes: 30, maxCalls: 0, workspace: '' });
+  guard.action({ action: 'extend', sessionId: agent.session.id, taskId: guard.current(agent.session.id).id, revision: guard.current(agent.session.id).revision, minutes: 30, maxCalls: 0, workspace: '' });
   await evaluate(`window.dispatchEvent(new Event('loopguard:changed'))`);
   await until(() => has('自主执行 · 沿用 DSH 权限'), 'Autonomous mode must show host permissions');
-  assert(await has('每 10 分钟先回复进展'));
+  assert(await has('每 10 分钟检查进展'));
   assert(await has('不按工具次数打断'));
   const autonomous = await cdp('Page.captureScreenshot'); fs.writeFileSync(path.join(run, 'autonomous-panel.png'), Buffer.from(autonomous.data, 'base64'));
-  await click('关闭'); guard.progressWatch.begin(guard.current(agent.session.id));
-  await until(() => has('查看任务状态'), 'Unavailable automatic reply must have a visible factual fallback');
+  await click('关闭');
+  const task = guard.current(agent.session.id);
+  guard.sessionEvent(agent.session, { type: 'user/message', seq: 1, data: { id: 'initial', source: { kind: 'user' }, content: [{ type: 'text', text: '目标：验证排序\n验收标准：通过用例' }] } });
+  guard.sessionEvent(agent.session, { type: 'todo/write', seq: 2, data: { todos: [{ status: 'completed', content: '已修正排序' }, { status: 'pending', content: '补充边界测试' }] } });
+  guard.progressWatch.localReport(task, '本周期未观察到新的完成记录。');
+  await until(() => has('本地进展记录'), 'Local progress must be visible without a model');
+  guard.progressWatch.begin(task);
+  await until(() => has('任务进展回复'), 'Unavailable automatic reply must have a visible factual fallback');
   const fallback = await cdp('Page.captureScreenshot'); fs.writeFileSync(path.join(run, 'progress-fallback.png'), Buffer.from(fallback.data, 'base64'));
+  guard.stop(task, '模拟中断');
+  guard.sessionEvent(agent.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } });
+  await click('查看任务状态');
+  await until(() => has('下条消息恢复原任务'), 'Recovery must be available on the stopped root');
+  await click('下条消息恢复原任务');
+  await until(() => has('取消恢复'), 'Arming must not dispatch work');
+  assert.equal(task.state, 'stopped');
+  for (const value of ['验证排序', '通过用例', '已修正排序', '补充边界测试']) assert(await has(value), value);
+  assert(await evaluate("document.querySelector('.dsh-loop-guard-panel').scrollWidth <= document.querySelector('.dsh-loop-guard-panel').clientWidth + 1"));
+  const recovery = await cdp('Page.captureScreenshot'); fs.writeFileSync(path.join(run, 'recovery.png'), Buffer.from(recovery.data, 'base64'));
+  await click('取消恢复');
+  await until(() => has('下条消息恢复原任务'), 'Disarm recovery');
+  assert.equal(guard.snapshot(task.root).task.recovery.armed, false);
+  let sampleTime = Date.now();
+  const health = guard.backgroundHealth = new BackgroundHealth({
+    persist: false, read: () => ({ at: sampleTime, uptime: 49 * 3600, rss: 256 * 1048576 }),
+    readProcesses: async () => ({ desktop: { count: 4, rss: 340 * 1048576, handles: 1400 },
+      children: { count: 2, rss: 1800 * 1048576, handles: 260 } })
+  });
+  health.sample(); await health.processes.pending;
+  await evaluate("window.dispatchEvent(new Event('loopguard:changed'))");
+  await until(() => has('后台健康 · 维护建议'), 'Maintenance-only status');
+  await evaluate("[...document.querySelectorAll('summary')].find(el=>el.innerText.includes('后台健康')).click()");
+  await until(() => has('桌面界面组 · 4 个'), 'Desktop counters');
+  assert(await has('宿主子进程 · 2 个'));
+  for (let i = 0; i < 2; i++) { sampleTime += 300000; health.sample(); await health.processes.pending; }
+  await evaluate("window.dispatchEvent(new Event('loopguard:changed'))");
+  await until(() => has('宿主子进程工作集连续偏高'), 'Resource warning');
+  assert(await has('后台健康 · 资源或采样异常'));
+  await evaluate("[...document.querySelectorAll('summary')].find(el=>el.innerText.includes('后台健康')).scrollIntoView({block:'start'})");
+  assert(await evaluate("document.querySelector('.dsh-loop-guard-panel').scrollWidth <= document.querySelector('.dsh-loop-guard-panel').clientWidth + 1"));
+  const counters = await cdp('Page.captureScreenshot');
+  fs.writeFileSync(path.join(run, 'process-health.png'), Buffer.from(counters.data, 'base64'));
+  await health.close();
   assert.deepEqual(errors, []);
-  const report = { passed: true, checks: ['approval visible with panel collapsed', 'opaque panel outside clipped header', 'approval first and clickable behind high layer', 'single execution after 12 minute wait', 'close works', 'new approvals prompt again', '390px layout', 'cancelled buttons removed', 'expired ticket rejected', 'reject does not execute', 'submission timeout refreshes without retrying decision', 'manual refresh clears old error', 'opaque dark mode', 'autonomous ten-minute replies and thirty-minute cap displayed', 'no fixed tool count interruption', 'visible reply failure fallback'], executions, browserErrors: errors, run };
+  const report = { passed: true, checks: ['approval visible with panel collapsed', 'opaque panel outside clipped header', 'approval first and clickable behind high layer', 'single execution after 12 minute wait', 'close works', 'new approvals prompt again', '390px layout', 'cancelled buttons removed', 'expired ticket rejected', 'reject does not execute', 'submission timeout refreshes without retrying decision', 'manual refresh clears old error', 'opaque dark mode', 'autonomous ten-minute replies and thirty-minute cap displayed', 'no fixed tool count interruption', 'visible reply failure fallback', 'local status card', 'arm recovery without running', 'cancel recovery', 'recovery content and width', 'maintenance separated', 'desktop and child counters', 'resource warning priority', 'health narrow width'], executions, browserErrors: errors, run };
   fs.writeFileSync(path.join(run, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2));
 } finally {
   cancelled?.abort(); ws?.close(); browser.kill(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); artifact.close();

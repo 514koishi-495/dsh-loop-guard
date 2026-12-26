@@ -5,26 +5,43 @@ function createTaskControls(react) {
   function TaskControlPanel({ sessionId }) {
     const [data, setData] = react.useState(null), [error, setError] = react.useState(''), [busy, setBusy] = react.useState(false);
     const [loadError, setLoadError] = react.useState('');
-    const [form, setForm] = react.useState({ minutes: '30', maxCalls: '0', workspace: '' });
+    const [form, setForm] = react.useState({ minutes: '', maxCalls: '', workspace: '' });
+    const [receipt, setReceipt] = react.useState(null);
+    const fieldsFor = next => {
+      const task = next.task, current = task && ['running', 'waiting-approval', 'stopping'].includes(task.state);
+      return { id: task?.id ?? null, revision: task?.revision ?? 0, current: !!current,
+        minutes: String(current ? task.maxMs / 60000 : next.defaults.minutes),
+        maxCalls: String(current ? task.maxCalls : next.defaults.maxCalls),
+        workspace: current ? task.workspace : next.defaults.workspace };
+    };
     react.useEffect(() => {
-      let lastTask;
-      setData(null); setError(''); setLoadError('');
+      setData(null); setError(''); setLoadError(''); setReceipt(null);
       const stop = pollJson('/api/loop-guard/execution?sessionId=' + encodeURIComponent(sessionId), {
         interval: next => ['running', 'waiting-approval', 'stopping'].includes(next?.task?.state) ? 1500 : 15000,
         onData(next) {
           setData(next); setLoadError('');
-          if (lastTask !== (next.task?.id || null)) { lastTask = next.task?.id || null; setForm({ minutes: String(next.task ? next.task.maxMs / 60000 : next.defaults.minutes), maxCalls: String(next.task?.maxCalls || next.defaults.maxCalls), workspace: next.task?.workspace || next.defaults.workspace || '' }); }
+          const fresh = fieldsFor(next);
+          setForm(old => old.id === fresh.id && old.current === fresh.current && old.dirty ? old : fresh);
+          setReceipt(old => {
+            if (!old || old.id !== fresh.id || old.revision !== fresh.revision || !fresh.current) return null;
+            return { ...old, verified: old.minutes === fresh.minutes && old.maxCalls === fresh.maxCalls && old.workspace === fresh.workspace };
+          });
         },
         onError() { setLoadError('数据暂未更新，保留上次结果，稍后重试。'); }
       });
       return stop;
     }, [sessionId]);
     const action = async (kind, fields = {}) => {
-      if (!data?.csrf || busy) return; setBusy(true); setError('');
+      if (!data?.csrf || busy) return; setBusy(true); setError(''); setReceipt(null);
       const controller = new AbortController(), timeout = window.setTimeout(() => controller.abort(), 10000);
       try {
-        const response = await fetch('/api/loop-guard/task-action', { method: 'POST', headers: { 'content-type': 'application/json', 'x-loop-guard-token': data.csrf }, signal: controller.signal, body: JSON.stringify({ action: kind, sessionId, taskId: data.task?.id || null, minutes: Number(form.minutes), maxCalls: Number(form.maxCalls), workspace: form.workspace, ...fields }) });
-        const result = await response.json(); if (!response.ok) throw new Error(result.error || '操作失败。');
+        const settings = kind === 'start' || kind === 'extend';
+        const response = await fetch('/api/loop-guard/task-action', { method: 'POST', headers: { 'content-type': 'application/json', 'x-loop-guard-token': data.csrf }, signal: controller.signal, body: JSON.stringify({ action: kind, sessionId, taskId: settings ? form.id : data.task?.id ?? null, revision: form.revision, minutes: Number(form.minutes), maxCalls: Number(form.maxCalls), workspace: form.workspace, ...fields }) });
+        const result = await response.json(); if (!response.ok || !result.ok) throw new Error(result.error || '操作失败。');
+        if (settings) {
+          const accepted = fieldsFor(result);
+          setForm(accepted); setReceipt(accepted);
+        }
         if ('task' in result) setData(old => ({ ...old, ...result }));
       } catch (failure) { setError(controller.signal.aborted ? '提交响应超时，请以刷新后的审批状态和操作记录为准。' : String(failure.message || failure)); }
       finally { window.clearTimeout(timeout); setBusy(false); window.dispatchEvent(new Event('loopguard:changed')); }
@@ -35,7 +52,11 @@ function createTaskControls(react) {
       const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'dsh-loop-guard-diagnostic.json'; anchor.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
     const task = data?.task, live = task && ['running', 'waiting-approval', 'stopping'].includes(task.state), health = data?.background, latest = health?.latest, watch = data?.replyWatch;
+    const outline = task?.outline, recovery = task?.recovery;
+    const phase = { active: '进行中', complete: '已完成', blocked: '受阻', paused: '已暂停' }[outline?.phase];
+    const notice = watch?.local || watch?.checkpoint;
     const strict = data?.defaults?.operationApproval === 'strict';
+    const conflict = data && (form.revision !== (task?.revision ?? 0) || form.id !== (task?.id ?? null));
     const mb = value => Math.round((value || 0) / 1048576) + ' MB';
     const button = { minHeight: 44, padding: '8px 12px', border: '1px solid var(--lg-border)', borderRadius: 6, color: 'inherit', background: 'transparent', font: 'inherit', cursor: 'pointer' };
     const field = { width: '100%', minWidth: 0, boxSizing: 'border-box', minHeight: 40, padding: 8, border: '1px solid var(--lg-border)', borderRadius: 6, background: 'transparent', color: 'inherit', font: 'inherit' };
@@ -48,15 +69,45 @@ function createTaskControls(react) {
     return h('section', { 'aria-label': '执行边界' },
       h('p', { role: 'status' }, error || loadError || data?.error || (!data ? '正在读取执行保护…' : data.ready ? '执行保护已就绪' : '执行保护不可用，工具调用将被拒绝。')),
       data ? h('p', null, strict ? '当前启用插件逐次审批。' : '自主执行 · 沿用 DSH 权限，无需逐个工具审批。') : null,
-      watch?.enabled ? h('p', null, '每 ' + Math.round(watch.intervalMs / 60000) + ' 分钟先回复进展，再继续原任务。' + (task?.maxMs || data?.defaults?.minutes ? '本轮最多 ' + (task ? task.maxMs / 60000 : data.defaults.minutes) + ' 分钟，临近上限收尾后停止。' : '')) : null,
-      watch?.checkpoint ? h('p', { role: 'status', style: { borderLeft: '3px solid #b65b00', paddingLeft: 10 } }, watch.checkpoint.notice) : null,
+      watch?.enabled ? h('p', null, '每 ' + Math.round(watch.intervalMs / 60000) + ' 分钟检查进展，近期回复计入本期，无新记录时显示本地状态。' + ((task ? task.maxMs : data?.defaults?.minutes) ? '本轮最多 ' + (task ? task.maxMs / 60000 : data.defaults.minutes) + ' 分钟，临近上限收尾后停止。' : '')) : null,
+      notice && !['cancelled', 'superseded'].includes(notice.phase) ? h('p', { role: 'status', style: { borderLeft: '3px solid #b65b00', paddingLeft: 10 } }, notice.notice) : null,
+      task?.budgetSource ? h('p', null, '触发预算限制的成员 · ' + (task.budgetSource === task.root ? '主任务' : '子代理 ' + task.budgetSource.slice(-8))) : null,
       loadError || error ? h('button', { type: 'button', style: button, disabled: busy, onClick: () => { setError(''); window.dispatchEvent(new Event('loopguard:changed')); } }, '刷新审批状态') : null,
       task?.pending.length ? h('div', { 'aria-live': 'polite' }, h('strong', null, '等待你审批 · ' + task.pending.length + ' 项'), h('p', null, task.state === 'waiting-approval' ? '当前正在等你确认，任务计时已暂停。' : '以下操作等待确认；其他任务成员可能仍在运行。'), ...approvals) : null,
+      outline ? h('details', { open: !!recovery || outline.stalled, style: { ...section, overflowWrap: 'anywhere' } },
+        h('summary', { style: { cursor: 'pointer', minHeight: 32 } }, recovery ? '中断恢复' : '任务目标与进展'),
+        recovery ? h('p', null, task.reason || '原任务已停止。') : null,
+        h('p', null, '原始要求 · ' + (outline.original || '请查看原会话')),
+        outline.latest ? h('p', null, '最近补充 · ' + outline.latest) : null,
+        h('p', null, '完成条件 · ' + (outline.criteria || '以用户在会话中的交付要求为准')),
+        outline.remaining ? h('p', null, '用户标注的剩余工作 · ' + outline.remaining) : null,
+        phase ? h('p', null, 'DSH 目标（' + phase + '）' + (outline.goal || '详见原会话')) : null,
+        outline.total ? h('p', null, '模型待办已勾选 ' + outline.done + '/' + outline.total + ' 项，须按用户要求验收。') : null,
+        outline.completed?.length ? h('p', null, '已勾选 · ' + outline.completed.join('、')) : null,
+        outline.next?.length ? h('strong', null, '待核对的工作') : null,
+        outline.next?.length ? h('ul', null, ...outline.next.map((item, i) => h('li', { key: i }, item))) : null,
+        outline.lastSuccess ? h('p', null, '最近成功的工具 · ' + outline.lastSuccess.tool) : null,
+        outline.stalled ? h('p', { role: 'status' }, '近期 ' + outline.unchanged + ' 次查询未见新结果。请核对等待条件，此提醒不会自动停止任务。') : null,
+        recovery ? h('div', null,
+          h('p', null, '记录中结果未知 ' + outline.unknown + ' 项，未确认结束的作业 ' + task.jobs.filter(j => !j.manuallyConfirmed && ['running','stopping','unknown'].includes(j.status)).length + ' 项。重试前请核对实际结果。'),
+          h('p', null, (task.maxMs ? '可用时间 ' + elapsed(task.remaining.ms) : '时间不限') + (task.maxCalls ? ' · 可用调用 ' + task.remaining.calls + ' 次' : ' · 调用次数不限')),
+          h('p', null, recovery.blocked || (recovery.armed ? '等待你在本会话发送下一条指令，沿用剩余额度。' : '选定后需在本会话发消息才继续。沿用剩余额度，原审批失效。')),
+          recovery.armed || !recovery.blocked ? h('button', { type: 'button', style: button, disabled: busy || !!loadError, onClick: () => action(recovery.armed ? 'cancel-recovery' : 'recover') }, recovery.armed ? '取消恢复' : '下条消息恢复原任务') : null) : null) : null,
       h('button', { type: 'button', disabled: !data, style: button, onClick: exportDiagnostic }, '导出诊断摘要'),
-      health?.enabled ? h('details', { style: section }, h('summary', { style: { cursor: 'pointer', minHeight: 32 } }, '后台健康 · ' + (health.error || health.warnings.length ? '有提醒' : latest ? '采样正常' : '等待采样')),
-        h('p', { role: 'status' }, health.error || (health.warnings.length ? health.warnings.map(w => w.text).join(' ') : '当前采样未发现预设阈值异常。')),
-        latest ? h('p', { style: { fontVariantNumeric: 'tabular-nums' } }, '连续运行 ' + Math.floor(latest.uptime / 3600) + ' 小时 · 常驻内存 ' + mb(latest.rss) + ' · 堆内存 ' + mb(latest.heapUsed) + ' · 外部内存 ' + mb(latest.external) + ' · 活动资源 ' + latest.resources) : null,
+      health?.enabled ? h('details', { style: section }, h('summary', { style: { cursor: 'pointer', minHeight: 32 } }, '后台健康 · ' + (health.level === 'warning' ? '资源或采样异常' : health.level === 'partial' ? '部分采样不可用' : health.level === 'maintenance' ? '维护建议' : latest ? '采样正常' : '等待采样')),
+        h('p', { role: 'status' }, [health.error, ...health.warnings.map(w => w.text)].filter(Boolean).join(' ') || '当前宿主采样未触发异常阈值。'),
+        latest ? h('p', { style: { fontVariantNumeric: 'tabular-nums' } }, '宿主连续运行 ' + Math.floor(latest.uptime / 3600) + ' 小时 · 常驻内存 ' + mb(latest.rss) + ' · 堆内存 ' + mb(latest.heapUsed) + ' · 外部内存 ' + mb(latest.external) + ' · 活动资源 ' + latest.resources) : null,
         latest ? h('p', { style: { fontSize: 12 } }, '最近采样：' + new Date(latest.at).toLocaleTimeString() + '；每分钟一次，最多保留 60 次。活动资源是事件循环资源计数，不是系统句柄数。') : null,
+        health.maintenance?.length ? h('p', null, '维护建议 · ' + health.maintenance.join(' ')) : null,
+        health.processes?.enabled ? h('div', null,
+          h('strong', null, '关联进程'),
+          health.processes.latest ? h('div', null,
+            ...[['desktop', '桌面界面组'], ['children', '宿主子进程']].map(([key, label]) => {
+              const group = health.processes.latest[key];
+              return h('p', { key }, label + (group ? ' · ' + group.count + ' 个 · 工作集 ' + mb(group.rss) + ' · 句柄 ' + group.handles : ' · 未识别到桌面父进程'));
+            }),
+            h('p', { style: { fontSize: 12 } }, '最近采样 ' + new Date(health.processes.latest.at).toLocaleTimeString() + '，每五分钟一次。界面组包含渲染与 GPU 进程。子进程包含工具和辅助服务。工作集可能重复计算共享内存。')) :
+            h('p', null, health.processes.error || '正在读取关联进程…')) : h('p', null, '当前运行环境仅监测宿主。'),
         health.trend?.length > 1 ? h('figure', { style: { margin: '12px 0' } }, h('figcaption', null, '最近常驻内存趋势 · ' + mb(health.trend[0].rss) + ' → ' + mb(health.trend.at(-1).rss)), h('svg', { viewBox: '0 0 300 64', role: 'img', 'aria-label': '最近最多六十次常驻内存采样趋势', style: { width: '100%', height: 64 } }, h('polyline', { fill: 'none', stroke: 'currentColor', strokeWidth: 2, points: health.trend.map((sample, i, all) => (i * 296 / (all.length - 1) + 2) + ',' + (60 - 56 * sample.rss / Math.max(...all.map(s => s.rss), 1))).join(' ') }))) : null,
         h('p', null, '接入请求 ' + health.requests.registered + ' 项 · 进行中 ' + health.requests.inflight + ' · 冷却中 ' + health.requests.cooling),
         health.previous ? h('p', { style: { fontSize: 12 } }, '上次运行末条记录：' + new Date(health.previous.at).toLocaleString() + '，常驻内存 ' + mb(health.previous.rss)) : null,
@@ -64,18 +115,25 @@ function createTaskControls(react) {
       task ? h('div', null,
         h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums' } }, h('strong', null, states[task.state] || task.state), h('span', null, elapsed(task.elapsedMs) + (task.maxMs ? ' / ' + elapsed(task.maxMs) : '') + ' · ' + task.calls + (task.maxCalls ? '/' + task.maxCalls : '') + ' 次调用')),
         h('p', { 'aria-live': 'polite' }, (task.maxMs ? '本轮剩余 ' + elapsed(task.remaining?.ms ?? Math.max(0, task.maxMs - task.elapsedMs)) : '未设置总时长上限') + (task.maxCalls ? ' · 剩余 ' + (task.remaining?.calls ?? Math.max(0, task.maxCalls - task.calls)) + ' 次调用' : ' · 不按工具次数打断') + '。'),
-        live && watch?.enabled ? h('p', null, '距下次进展回复约 ' + elapsed(watch.nextReportMs || 0) + '；汇报后自动继续，不刷新本轮总时限。') : null,
+        live && watch?.enabled ? h('p', null, '距下次进展检查约 ' + elapsed(watch.nextReportMs || 0) + '，不会刷新本轮总时限。') : null,
         task.warnings?.length ? h('p', { role: 'status' }, task.warnings.join(' ')) : null,
         task.members.length > 1 ? h('details', null, h('summary', null, '任务成员与调用 · ' + task.members.length + ' 项'), ...((task.memberUsage || task.members.map(id => ({ id, calls: task.memberCalls?.[id] || 0 }))).map(row => h('p', { key: row.id }, (row.id === task.root ? '主任务 ' : '子代理 ') + row.id.slice(-8) + (row.parent ? ' ← ' + row.parent.slice(-8) : '') + ' · 本任务 ' + row.calls + ' 次调用 · 会话累计输入 ' + (row.input || 0).toLocaleString() + ' / 输出 ' + (row.output || 0).toLocaleString() + ' token'))) ) : null,
         task.maxMs ? h('progress', { value: Math.min(task.elapsedMs, task.maxMs), max: task.maxMs, 'aria-label': '任务运行时间', style: { width: '100%', height: 8, marginTop: 12 } }) : null,
         h('p', null, task.current.length ? '当前：' + task.current.map(r => r.tool + (r.target ? ' · ' + r.target : '')).join('；') : task.reason || (task.state === 'waiting-approval' ? '等待你批准或拒绝下方操作，当前暂停计时。' : '暂时没有正在执行的工具。')),
         task.progress.length ? h('p', { 'aria-live': 'polite' }, task.progress.at(-1).text) : null,
-        live ? h('button', { type: 'button', style: button, disabled: busy || task.state === 'stopping', onClick: () => action('stop') }, task.state === 'stopping' ? '正在等待执行收束' : '停止当前任务') : null,
-        task.jobs.length ? h('section', null, h('strong', null, '后台作业'), ...task.jobs.map(j => h('p', { key: j.id }, j.id + ' · ' + j.status))) : null) : null,
-      h('details', { style: section }, h('summary', { style: { minHeight: 36, cursor: 'pointer' } }, '高级：调整本轮上限与工作区'), h('form', { onSubmit: e => { e.preventDefault(); void action(task && task.state !== 'completed' ? 'extend' : 'start'); } }, h('p', null, '日常直接发送任务即可。运行中的普通追问和自动汇报不刷新总时限；结束后新的用户消息可开始新一轮。0 表示不设该项上限。'),
-        h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 } }, ...[['minutes', '本轮分钟上限', 1440], ['maxCalls', '工具调用上限', 10000]].map(([key, label, max]) => h('label', { key }, label, h('input', { type: 'number', min: 0, max, step: 1, required: true, value: form[key], onChange: e => setForm(old => ({ ...old, [key]: e.target.value })), style: field })))),
-        h('label', { style: { display: 'block', marginTop: 12 } }, '工作区绝对路径', h('input', { type: 'text', value: form.workspace, onChange: e => setForm(old => ({ ...old, workspace: e.target.value })), style: field })), h('p', { style: { fontSize: 12 } }, strict ? '当前 strict 模式根据工作区额外逐次审批。' : '工作区设置不改变 DSH 自身的权限。'),
-        h('button', { type: 'submit', disabled: busy || !data?.ready || task?.state === 'stopping', style: button }, busy ? '处理中…' : task && task.state !== 'completed' ? '确认调整本任务额度' : '确认开始新任务'))),
+        live ? h('button', { type: 'button', style: button, disabled: busy || task.state === 'stopping' && !task.preservingJobs, onClick: () => action('stop') }, task.preservingJobs ? '停止保留的后台作业' : task.state === 'stopping' ? '正在等待执行收束' : '停止当前任务') : null,
+        task.jobs.length ? h('section', null, h('strong', null, '后台作业'), ...task.jobs.map(j => h('div', { key: j.id },
+          h('p', null, j.id + ' · ' + (j.manuallyConfirmed ? '用户已核对结束' : j.status === 'unknown' ? '正在复核，尚未确认结束' : j.status)),
+          j.canConfirm ? h('button', { type: 'button', disabled: busy || !!loadError, style: button, onClick: () => {
+            if (window.confirm('请先在宿主或系统中核对作业 ' + j.id + ' 已结束。确认后将解除该作业对新任务的阻塞，护栏不会代为终止进程。')) void action('confirm-job', { jobId: j.id, owner: j.owner, confirmed: true });
+          } }, '我已核对该作业已结束') : null))) : null) : null,
+      data ? h('p', null, '新任务默认上限 · ' + (data.defaults.minutes ? data.defaults.minutes + ' 分钟' : '不限时间') + ' · ' + (data.defaults.maxCalls ? data.defaults.maxCalls + ' 次' : '不限次数')) : null,
+      receipt ? h('p', { role: 'status' }, receipt.verified ? '已回读确认，本任务设置已生效。' : '已提交，正在回读当前额度。') : null,
+      conflict ? h('p', { role: 'alert' }, '其他窗口已修改额度。当前草稿尚未提交。', h('button', { type: 'button', style: button, onClick: () => { setForm(fieldsFor(data)); setError(''); } }, '重新读取当前设置')) : null,
+      h('details', { style: section }, h('summary', { style: { minHeight: 36, cursor: 'pointer' } }, '高级：调整本轮上限与工作区'), h('form', { onSubmit: e => { e.preventDefault(); void action(live ? 'extend' : 'start'); } }, h('p', null, '日常直接发送任务即可。运行中的普通追问和自动汇报不刷新总时限；结束后新的用户消息可开始新一轮。0 表示不设该项上限。'),
+        h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 } }, ...[['minutes', '本轮分钟上限', 1440], ['maxCalls', '工具调用上限', 10000]].map(([key, label, max]) => h('label', { key }, label, h('input', { type: 'number', min: 0, max, step: key === 'minutes' ? 'any' : 1, required: true, disabled: busy, value: form[key], onChange: e => setForm(old => ({ ...old, dirty: true, [key]: e.target.value })), style: field })))),
+        h('label', { style: { display: 'block', marginTop: 12 } }, '工作区绝对路径', h('input', { type: 'text', disabled: busy, value: form.workspace, onChange: e => setForm(old => ({ ...old, dirty: true, workspace: e.target.value })), style: field })), h('p', { style: { fontSize: 12 } }, strict ? '当前 strict 模式根据工作区额外逐次审批。' : '工作区设置不改变 DSH 自身的权限。'),
+        h('button', { type: 'submit', disabled: busy || conflict || !!loadError || !data?.ready || task?.state === 'stopping', style: button }, busy ? '处理中…' : live ? '确认调整本任务额度' : '确认开始新任务'))),
       task ? h('section', { style: section }, h('strong', null, '本任务操作记录'), h('p', null, task.reason || '任务仍在运行。'), h('p', null, '实际进入执行 ' + task.executed + ' 次；保留最近 200 条。'), ...task.records.map((r, i) => h('div', { key: r.session + ':' + r.callId + ':' + i, style: { padding: '8px 0', borderBottom: '1px solid var(--lg-border)', overflowWrap: 'anywhere' } }, h('div', null, r.tool + ' · ' + ({ running: '运行中', succeeded: '成功', failed: '失败', unknown: '状态未确认' }[r.status] || r.status) + ' · ' + elapsed(r.durationMs)), r.target ? h('div', { style: { fontSize: 12 } }, r.target) : null)), h('p', { style: { fontSize: 12 } }, task.unverified)) : null);
   }
   return { TaskControlPanel, states, elapsed };

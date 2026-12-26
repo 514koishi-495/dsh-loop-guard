@@ -55,6 +55,7 @@ const timeout = (promise, ms, label) => { let timer; return Promise.race([promis
 const desktopSecret = randomBytes(32).toString('base64url');
 const ready = new Promise((resolve, reject) => { host.once('error', reject); host.once('exit', code => reject(new Error('Host exited ' + code))); host.on('message', msg => { if (msg?.type === 'starting') host.send({ type: 'desktop-auth', secret: desktopSecret }); if (msg?.type === 'ready') resolve(msg.url); if (msg?.type === 'fatal') reject(new Error(msg.diagnostic?.message || msg.message)); }); });
 let browser, page; const browserErrors = [], consoleErrors = [];
+const network = { externalBlocked: 0, localFailed: 0, localHttpErrors: 0 };
 try {
   const base = new URL(await timeout(ready, 35000, 'Isolated host startup timed out'));
   const require = createRequire(import.meta.url), { chromium } = require(process.env.DSH_TEST_PLAYWRIGHT || 'playwright');
@@ -62,7 +63,17 @@ try {
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
   await context.addCookies([{ name: 'dsh-desktop-session', value: desktopSecret, url: base.origin, httpOnly: true, sameSite: 'Strict' }]);
   await context.addInitScript(chosen => { globalThis.__DSH_DIRECTORY_PICKER__ = { pick: async () => chosen }; }, workspace);
-  await context.route('**/*', route => { const url = new URL(route.request().url()); return url.origin === base.origin || ['data:', 'blob:'].includes(url.protocol) ? route.continue() : route.abort(); });
+  context.on('requestfailed', request => {
+    if (new URL(request.url()).origin === base.origin && request.failure()?.errorText !== 'net::ERR_ABORTED') network.localFailed++;
+  });
+  context.on('response', response => {
+    if (new URL(response.url()).origin === base.origin && response.status() >= 400) network.localHttpErrors++;
+  });
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin === base.origin || ['data:', 'blob:'].includes(url.protocol)) return route.continue();
+    network.externalBlocked++; return route.abort();
+  });
   await context.routeWebSocket('**/*', socket => { const url = new URL(socket.url()); if (url.protocol === 'ws:' && url.host === base.host) socket.connectToServer(); else socket.close(); });
   page = await context.newPage(); page.setDefaultTimeout(10000); const errors = browserErrors; page.on('pageerror', e => errors.push(e.message));
   page.on('console', msg => { if (msg.type() === 'error') { consoleErrors.push(msg.text().slice(0, 500)); if (!fullProfile) browserErrors.push(msg.text().slice(0, 500)); } });
@@ -85,6 +96,13 @@ try {
   const health = (await api('/api/loop-guard/execution?sessionId=' + encodeURIComponent(sessionId))).body.background;
   assert(health.enabled && health.latest.rss > 0 && health.intervalSeconds === 60 && health.sampleCount <= 60);
   assert.equal(health.requests.registered, 0);
+  if (process.platform === 'win32') {
+    await page.getByText(/宿主子进程 · [0-9]+ 个/).waitFor({ timeout: 15000 });
+    const extended = (await api('/api/loop-guard/execution?sessionId=' + encodeURIComponent(sessionId))).body.background.processes;
+    assert(extended.enabled && extended.latest && !extended.error);
+    assert(Number.isSafeInteger(extended.latest.children.handles));
+    assert.equal(extended.intervalSeconds, 300);
+  }
   await page.getByText('后台健康 · 采样正常', { exact: true }).click();
   await page.getByText('高级：调整本轮上限与工作区', { exact: true }).click();
   try { await page.getByRole('button', { name: '确认开始新任务', exact: true }).click({ timeout: 3000 }); }
@@ -94,6 +112,35 @@ try {
     await page.getByRole('button', { name: '确认开始新任务', exact: true }).click();
   }
   await page.getByRole('button', { name: '停止当前任务', exact: true }).waitFor();
+  // A second browser tab edits the same task while the first editor has a draft.
+  const other = await context.newPage();
+  try {
+    await other.goto(base.origin + '/api/loop-guard/execution?sessionId=' + encodeURIComponent(sessionId));
+    const minutes = page.getByRole('spinbutton', { name: '本轮分钟上限' });
+    const calls = page.getByRole('spinbutton', { name: '工具调用上限' });
+    await minutes.fill('75');
+    const external = await other.evaluate(async () => {
+      const data = JSON.parse(document.body.innerText);
+      const res = await fetch('/api/loop-guard/task-action', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-loop-guard-token': data.csrf },
+        body: JSON.stringify({ action: 'extend', taskId: data.task.id, sessionId: data.task.root,
+          revision: data.task.revision, minutes: 120, maxCalls: 0 })
+      });
+      return res.status;
+    });
+    assert.equal(external, 200);
+    await page.getByRole('button', { name: '重新读取当前设置' }).waitFor();
+    assert.equal(await minutes.inputValue(), '75');
+    const confirm = page.getByRole('button', { name: '确认调整本任务额度' });
+    assert(await confirm.isDisabled());
+    await page.getByRole('button', { name: '重新读取当前设置' }).click();
+    assert.equal(await minutes.inputValue(), '120');
+    assert.equal(await calls.inputValue(), '0');
+    await minutes.fill('90'); await confirm.click();
+    await page.getByText('已回读确认，本任务设置已生效。').waitFor();
+    const applied = (await api('/api/loop-guard/execution?sessionId=' + sessionId)).body;
+    assert.equal(applied.task.maxMs, 90 * 60000); assert.equal(applied.defaults.minutes, 30);
+  } finally { await other.close(); }
   const opsRead = fixtureState.body.tools.includes('ops_inspect_local_file');
   const read = await api('/loop-guard-acceptance', { tool: opsRead ? 'ops_inspect_local_file' : 'read', args: opsRead ? { path: path.join(workspace, 'fixture.txt') } : { file_path: path.join(workspace, 'fixture.txt') } }); assert(read.body.results, JSON.stringify(read.body)); assert.equal(read.body.results[0].result.isError, false, JSON.stringify(read.body));
   assert.equal((await api('/api/loop-guard/execution?sessionId=' + encodeURIComponent(sessionId))).body.task.records.at(-1).status, 'succeeded', JSON.stringify(read.body));
@@ -152,7 +199,9 @@ try {
   for (const width of [1280, 768, 390]) { await page.setViewportSize({ width, height: 900 }); await page.screenshot({ path: path.join(run, 'panel-' + width + '.png') }); }
   assert.deepEqual(errors, []); assert.equal(hash(archive), before);
   const report = { hostVersion: fixtureState.body.hostVersion, pluginVersion, includedPlugins, opsRead, offline: true, nativePipeline: true, ordinaryRead: true, settingsSchema: fixtureState.body.settingsSchema, applyPatch: patchVerified, panelApproval: true, finalGuardSurvivesWaterfallBypass: true, cooperativeStop: true, ownedBackgroundJobKilled: backgroundJobId !== null, ptcPipeline: ptcVerified, dailySettings: true, threeModules: true, diagnosticExport: true, browserErrors: errors, archiveUnchanged: true, screenshots: run, limitations: ['Synthetic tool calls; no live model or account used.', 'Interruption reply-and-resume is a prompt contract; live model behavior remains unverified.', ...(ptcVerified ? [] : ['PTC runtime was not available in this isolated profile.']), ...(backgroundJobId ? [] : ['Native pwsh is hidden by the tested plugin configuration; native background kill is covered by the baseline profile.']), 'Non-cooperative third-party tools cannot be forcibly stopped in-process.'] };
-  report.backgroundHealth = { liveSample: true, panel: true, optInRequests: true };
+  report.backgroundHealth = { liveSample: true, processGroups: process.platform === 'win32', panel: true, optInRequests: true };
+  report.network = network;
+  report.taskSettings = { concurrentTabs: true, draftPreserved: true, readBack: true, defaultsUnchanged: true };
   if (fullProfile) { report.fullProfile = true; report.consoleErrors = consoleErrors.slice(0, 50); report.pluginInventory = fixtureState.body.pluginInventory; }
   fs.writeFileSync(path.join(run, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2));
 } catch (e) { console.error(e.stack); console.error(JSON.stringify(browserErrors)); if (page) { await page.screenshot({ path: path.join(run, 'failure.png') }).catch(() => {}); fs.writeFileSync(path.join(run, 'failure.txt'), await page.locator('body').innerText().catch(() => 'unavailable')); } console.error(log.slice(-10000).replace(/([?&](?:token|api_key|access_token)=)[^&\s"']+/gi, '$1[redacted]')); console.error('Artifacts: ' + run); process.exitCode = 1; }

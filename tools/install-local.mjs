@@ -48,7 +48,7 @@ if (action === 'prepare') {
   });
   fs.copyFileSync(patch, path.join(backup, 'cordis.patch.yml'));
   for (const name of ['package.json', 'pnpm-lock.yaml']) fs.copyFileSync(path.join(home, 'profiles/desktop', name), path.join(backup, name));
-  for (const name of fs.readdirSync(home).filter(n => /^loop-guard-state.*\.json(?:\.daily\.json|\.tasks\.json|\.health\.json)?$/.test(n))) fs.copyFileSync(path.join(home, name), path.join(backup, name));
+  for (const name of fs.readdirSync(home).filter(n => /^loop-guard-state.*\.json(?:\.daily\.json|\.tasks\.json|\.health\.json)?(?:\.delta)?$/.test(n))) fs.copyFileSync(path.join(home, name), path.join(backup, name));
   const state = { home, targets, backup, files, patch, patchHash: hash(patch), preservePatch, preset: preset || null, before, phase: 'prepared' }; atomic(stateFile, JSON.stringify(state, null, 2));
   console.log(JSON.stringify({ phase: state.phase, backup, files: files.length, ...(preset === 'autonomous' ? { preset: autonomous } : {}) }));
 } else {
@@ -62,6 +62,7 @@ if (action === 'prepare') {
     else if (state.preset === 'autonomous') atomic(patch, autonomousPatch(fs.readFileSync(path.join(state.backup, 'cordis.patch.yml'), 'utf8')));
     state.phase = 'activated';
   } else {
+    if (fs.readdirSync(home).some(name => /^loop-guard-state.*\.(?:tasks|daily)\.json\.delta$/.test(name))) throw Error('Pending guard records: close DSH normally and merge pending records before rollback');
     for (let i = 0; i < targets.length; i++) fs.cpSync(path.join(state.backup, 'copy-' + i), targets[i], { recursive: true });
     atomic(patch, fs.readFileSync(path.join(state.backup, 'cordis.patch.yml'))); state.phase = 'rolled-back';
   }

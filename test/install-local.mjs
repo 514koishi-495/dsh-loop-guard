@@ -22,7 +22,11 @@ try {
     fs.writeFileSync(path.join(profile, 'cordis.patch.yml'), original); fs.writeFileSync(path.join(profile, 'package.json'), '{"private":true}'); fs.writeFileSync(path.join(profile, 'pnpm-lock.yaml'), 'keep lock bytes');
     const state = path.join(dir, 'install-state.json');
     const run = action => spawnSync(process.execPath, [script, action, home, state, ...(mode === 'autonomous' ? ['autonomous'] : [])], { encoding: 'utf8' });
+    const side = path.join(home, 'loop-guard-state.desktop.json.tasks.json.delta');
+    fs.writeFileSync(side, 'pending changes');
     const prepared = run('prepare'); assert.equal(prepared.status, 0, prepared.stderr); assert.notEqual(run('prepare').status, 0, 'must not replace prior rollback receipt');
+    const { backup } = JSON.parse(fs.readFileSync(state, 'utf8'));
+    assert.equal(fs.readFileSync(path.join(backup, path.basename(side)), 'utf8'), 'pending changes');
     const policy = path.join(targets[0], 'lib/execution-policy.js'); fs.writeFileSync(policy, '// edited after backup');
     assert.notEqual(run('activate').status, 0, 'changes outside the main entry must also be protected');
     assert.equal(fs.readFileSync(path.join(targets[0], 'lib/index.js'), 'utf8'), '// old entry');
@@ -32,6 +36,9 @@ try {
     if (mode === 'autonomous') { assert(patch.includes('    operationApproval: host\n')); assert(patch.includes('    progressMinutes: 10\n')); assert(patch.includes('    taskMaxMinutes: 30\n')); assert(patch.includes('    taskMaxCalls: 0\n')); assert(patch.includes('    chinesePreset: 0\n')); assert(patch.includes('- id: other-plugin\n  config:\n    taskMaxMinutes: 99\n')); }
     else if (preserve) assert.equal(patch, original); else assert.equal((patch.match(/^- id: loop-guard$/gm) || []).length, 1);
     assert.equal(fs.readFileSync(path.join(profile, 'package.json'), 'utf8'), '{"private":true}'); assert.equal(fs.readFileSync(path.join(profile, 'pnpm-lock.yaml'), 'utf8'), 'keep lock bytes');
+    assert.notEqual(run('rollback').status, 0);
+    assert.equal(fs.readFileSync(side, 'utf8'), 'pending changes');
+    fs.unlinkSync(side);
     const rollback = run('rollback'); assert.equal(rollback.status, 0, rollback.stderr); assert.equal(fs.readFileSync(path.join(profile, 'cordis.patch.yml'), 'utf8'), original);
     for (const target of targets) assert.equal(fs.readFileSync(path.join(target, 'lib/index.js'), 'utf8'), '// old entry');
   }

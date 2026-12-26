@@ -12,6 +12,8 @@ function fixture(options = {}) {
   guard.userInput(agent, { source: { kind: 'user' } });
   guard.preStep({ agent, turn: 1, step: 1 });
   const task = () => guard.current('root');
+  const milestone = n => guard.sessionEvent(agent.session, { type: 'todo/write', data: { todos: Array.from({ length: n }, () => ({ status: 'completed' })) } });
+  milestone(1);
   const advance = ms => { now += ms; guard.tick(); };
   const end = (kind = 'aborted') => guard.sessionEvent(agent.session, { type: 'turn/end', data: { reason: { kind } } });
   const idle = () => { task().running.delete('root'); guard.progressWatch.pump(task()); };
@@ -24,7 +26,7 @@ function fixture(options = {}) {
     if (visible) guard.progressWatch.stream(agent, { type: 'chunk', turn: 2, chunk: { type: 'text-delta', text: '已有结果，接着处理剩余内容。' } });
     end(kind); idle();
   }
-  return { guard, agent, task, advance, end, idle, report, exec, messages, cancellations };
+  return { milestone, guard, agent, task, advance, end, idle, report, exec, messages, cancellations };
 }
 await test('host permissions add no plugin approval and do not bypass host rejection', async () => {
   const f = fixture(), e = f.exec();
@@ -50,7 +52,7 @@ await test('ten-minute checkpoint replies once then continues the same thirty-mi
 await test('twenty-minute reply does not reset the thirty-minute cap; final reply never auto-continues', async () => {
   const f = fixture(); f.advance(600000); f.end(); f.idle(); f.report();
   f.guard.preStep({ agent: f.agent, turn: 3, step: 1, messages: [f.messages.at(-1)] });
-  f.advance(600000); f.end(); f.idle(); f.report(); assert.equal(f.messages.length, 4);
+  f.milestone(2); f.advance(600000); f.end(); f.idle(); f.report(); assert.equal(f.messages.length, 4);
   f.guard.preStep({ agent: f.agent, turn: 4, step: 1, messages: [f.messages.at(-1)] });
   f.advance(510000); assert.equal(f.task().replyWatch.checkpoint.kind, 'final');
   f.end(); f.idle(); const before = f.messages.length; f.report();

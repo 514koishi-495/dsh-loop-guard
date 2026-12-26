@@ -12,6 +12,9 @@ const cases = [
   ['current DSH compatibility', ['test/current-compat.mjs']],
   ['current usage accounting', ['test/current-usage-integration.mjs']],
   ['current loop classification', ['test/current-loop-integration.mjs']],
+  ['rc.10 task boundaries and recovery', ['test/rc10.mjs']],
+  ['rc.11 continuity and scheduling', ['test/rc11.mjs']],
+  ['rc.12 storage and process health', ['test/rc12.mjs']],
 ];
 for (const [label, args] of cases) {
   const legacy = label.startsWith('legacy') || label.startsWith('persist');

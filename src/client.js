@@ -155,14 +155,27 @@ window.__ModuleLoader__.load({
 			react.useEffect(() => {
                 return pollJson('/api/loop-guard/details?sessionId=' + encodeURIComponent(sessionId), {
                   interval: 5000,
-                  onData(next) { setData(next); setError(old => old === '已保存每日预算。' ? old : ''); setLimit(value => value === null ? String(next.daily.limit) : value); },
+                  onData(next) {
+                    setData(next);
+                    setLimit(old => old?.dirty ? old : { value: String(next.daily.limit), revision: next.daily.revision });
+                    setError(old => old === '数据暂未更新，保留上次结果，稍后重试。' ? '' : old);
+                  },
                   onError() { setError('数据暂未更新，保留上次结果，稍后重试。'); }
                 });
 			}, [sessionId]);
 			const save = async event => {
-				event.preventDefault(); setSaving(true);
-				try { const response = await fetch("/api/loop-guard/daily-limit", { method: "POST", headers: { "content-type": "application/json", "x-loop-guard-token": data.csrf }, body: JSON.stringify({ limit: Number(limit) }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error || "保存失败。"); setData(old => ({ ...old, daily: result.daily })); setError("已保存每日预算。"); window.dispatchEvent(new Event("loopguard:changed")); }
-				catch (failure) { setError(String(failure.message || failure)); } finally { setSaving(false); }
+				event.preventDefault(); if (!limit || saving) return; setSaving(true);
+				const controller = new AbortController(), timer = window.setTimeout(() => controller.abort(), 10000);
+				try {
+					const response = await fetch('/api/loop-guard/daily-limit', { method: 'POST', headers: { 'content-type': 'application/json', 'x-loop-guard-token': data.csrf }, body: JSON.stringify({ limit: Number(limit.value), revision: limit.revision }), signal: controller.signal });
+					const result = await response.json();
+					if (!response.ok || !result.ok || result.daily?.error) throw new Error(result.error || result.daily?.error || '保存失败。');
+					const check = await fetch('/api/loop-guard/details?sessionId=' + encodeURIComponent(sessionId), { cache: 'no-store', signal: controller.signal });
+					const fresh = await check.json();
+					if (!check.ok || fresh.daily?.error || fresh.daily?.limit !== Number(limit.value) || fresh.daily?.revision !== result.daily.revision) throw new Error('每日额度回读不一致，请刷新核对。');
+					setData(fresh); setLimit({ value: String(fresh.daily.limit), revision: fresh.daily.revision }); setError('已保存每日预算。');
+				} catch (failure) { setError(controller.signal.aborted ? '保存或回读超时，请核对当前额度。' : String(failure.message || failure)); }
+				finally { window.clearTimeout(timer); setSaving(false); window.dispatchEvent(new Event('loopguard:changed')); }
 			};
 			const section = { margin: "12px 0 0", paddingTop: 10, borderTop: "1px solid #8884" };
 			const day = data?.daily, latest = data?.notices?.slice(-1)[0];
@@ -173,7 +186,8 @@ window.__ModuleLoader__.load({
  tab === 'execution' ? h(TaskControlPanel, { sessionId }) : null,
 				h("div", { "aria-live": "polite" }, error || (!data ? "正在读取…" : "")),
 				tab === "budget" && day ? h("section", { style: section }, h("strong", null, "今日全部会话"), h("div", null, day.day + "　" + formatTokens(day.totalInput) + " token"), day.limit > 0 ? h("progress", { value: day.totalInput, max: day.limit, "aria-label": "每日预算已用比例", style: { width: "100%", accentColor: day.tripped ? "#BA4141" : "#316FC4" } }) : null,
-					h("form", { onSubmit: save, style: { display: "flex", gap: 7, alignItems: "center", marginTop: 8 } }, h("label", null, "每日上限 ", h("input", { type: "number", min: 0, step: 1, value: limit ?? "", disabled: day.limitLocked || saving, onChange: event => setLimit(event.target.value), "aria-label": "每日 token 上限，零表示不限", style: { width: 120, font: "inherit", color: "inherit", background: "transparent", border: "1px solid #8886", borderRadius: 5, padding: 4 } })), h("button", { type: "submit", disabled: day.limitLocked || saving, style: { font: "inherit", padding: "4px 9px" } }, saving ? "保存中…" : "保存")),
+					h("form", { onSubmit: save, style: { display: "flex", gap: 7, alignItems: "center", marginTop: 8 } }, h("label", null, "每日上限 ", h("input", { type: "number", min: 0, step: 1, required: true, value: limit?.value ?? "", disabled: day.limitLocked || saving, onChange: event => setLimit({ value: event.target.value, dirty: true, revision: limit?.revision ?? day.revision }), "aria-label": "每日 token 上限，零表示不限", style: { width: 120, font: "inherit", color: "inherit", background: "transparent", border: "1px solid #8886", borderRadius: 5, padding: 4 } })), h("button", { type: "submit", disabled: day.limitLocked || saving || limit?.revision !== day.revision, style: { font: "inherit", padding: "4px 9px" } }, saving ? "保存中…" : "保存")),
+                    limit?.dirty && limit.revision !== day.revision ? h('button', { type: 'button', onClick: () => setLimit({ value: String(day.limit), revision: day.revision }) }, '每日额度已变化，重新读取') : null,
 					h("p", { style: { opacity: .72, margin: "6px 0 0" } }, day.limitLocked ? "上限由插件设置或环境变量指定。" : "零表示不限。仅统计此功能启用后收到的实时用量。"),
 					day.error ? h("p", { role: "status" }, day.error) : null) : null,
 				tab === "records" && day ? h("section", { style: section }, h("strong", null, "消耗构成"), h("div", null, "缓存输入 " + formatTokens(day.cached) + "　其他输入 " + formatTokens(day.uncached)), h("div", null, "输出 " + formatTokens(day.output) + (typeof day.estimatedCostCny === "number" ? "　估算 " + formatCny(day.estimatedCostCny) : "")), h("ol", { style: { paddingLeft: 20, marginBottom: 0 } }, ...day.ranking.map(row => h("li", { key: row.id }, row.label + "：" + formatTokens(row.input) + " token")))) : null,
@@ -270,8 +284,8 @@ window.__ModuleLoader__.load({
 				children: cells
 			});
 			const pending = task?.pending || 0;
-			const checkpoint = usage.execution?.replyWatch?.checkpoint;
-			const progressNotice = checkpoint && ['waiting-tool', 'settling', 'queued', 'replying', 'failed'].includes(checkpoint.phase);
+			const checkpoint = usage.execution?.replyWatch?.local || usage.execution?.replyWatch?.checkpoint;
+			const progressNotice = checkpoint && ['local', 'waiting-tool', 'settling', 'queued', 'replying', 'failed'].includes(checkpoint.phase);
 			const portal = content => reactDom.createPortal(content, document.body);
 			return react.createElement("details", { className: "dsh-loop-guard-details", open: detailsOpen, "data-loop-guard-session": sessionId, style: { position: "relative", display: "inline-block" }, onToggle: event => { if (event.target === event.currentTarget) setDetailsOpen(event.currentTarget.open); }, onKeyDown: event => { if (event.key === "Escape") { event.currentTarget.open = false; setDetailsOpen(false); } } }, react.createElement("summary", { style: { cursor: "pointer", listStyle: "none" }, "aria-label": "展开预算与拦截详情" }, badge),
 				pending && !detailsOpen ? portal(react.createElement('aside', { key: sessionId, className: 'dsh-loop-guard-approval-notice', role: 'alert', popover: 'manual', ref: showGuardSurface, onClick: stopSurfaceEvent, onPointerDown: stopSurfaceEvent, style: { position: 'fixed', inset: 'auto 12px 96px auto', margin: 0, width: 'min(380px, calc(100vw - 24px))', boxSizing: 'border-box', padding: 16, border: '2px solid #b65b00', borderRadius: 10, colorScheme: 'light dark', boxShadow: '0 8px 32px #0006', fontSize: 14, lineHeight: 1.6, whiteSpace: 'normal' } },
@@ -279,7 +293,7 @@ window.__ModuleLoader__.load({
 					react.createElement('p', { style: { margin: '6px 0 12px' } }, state?.stale ? '连接暂未更新，请打开面板核对审批状态。' : '有操作正在等你确认，尚未执行。'),
 					react.createElement('button', { type: 'button', onClick: () => setDetailsOpen(true), style: { minHeight: 44, padding: '8px 16px', border: 0, borderRadius: 6, background: '#a64b00', color: '#fff', font: 'inherit', cursor: 'pointer' } }, '查看并审批')) ) : null,
 				progressNotice && !pending && !detailsOpen ? portal(react.createElement('aside', { key: 'progress-' + sessionId, className: 'dsh-loop-guard-progress-notice', role: 'status', popover: 'manual', ref: showGuardSurface, onClick: stopSurfaceEvent, onPointerDown: stopSurfaceEvent, style: { position: 'fixed', inset: 'auto 12px 96px auto', margin: 0, width: 'min(380px, calc(100vw - 24px))', boxSizing: 'border-box', padding: 16, border: '1px solid #8886', borderRadius: 10, colorScheme: 'light dark', boxShadow: '0 8px 32px #0006', fontSize: 14, lineHeight: 1.6, whiteSpace: 'normal' } },
-					react.createElement('strong', null, checkpoint.kind === 'final' ? '本轮正在收尾' : '任务进展回复'), react.createElement('p', null, checkpoint.notice),
+					react.createElement('strong', null, checkpoint.kind === 'final' ? '本轮正在收尾' : checkpoint.phase === 'local' ? '本地进展记录' : '任务进展回复'), react.createElement('p', null, checkpoint.notice),
 					react.createElement('button', { type: 'button', onClick: () => setDetailsOpen(true), style: { minHeight: 40, padding: '6px 12px', font: 'inherit', cursor: 'pointer' } }, '查看任务状态'))) : null,
 				detailsOpen ? portal(react.createElement(GuardDetails, { key: sessionId, sessionId, usage, onClose: () => setDetailsOpen(false) })) : null);
 		}

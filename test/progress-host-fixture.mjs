@@ -11,10 +11,15 @@ export function apply(ctx) {
   let agent, requests = [], work = 0, seq = 0;
   class OfflineAdapter extends LlmAdapter {
     async *stream(options) {
-      const control = options.messages.findLast(m => m.source?.kind === 'loop-guard-progress');
-      const action = control?.source.action || 'work';
-      requests.push({ action, maxTokens: options.maxTokens });
-      if (action === 'report') yield { type: 'block-end', index: 0, block: { type: 'text', text: '隔离测试进展：已经执行了 ' + work + ' 次模拟工作；这是离线固定回复，不是个人模型输出。' } };
+      const control = options.messages.findLast(m => ['user', 'loop-guard-progress'].includes(m.source?.kind));
+      const action = control?.source.kind === 'loop-guard-progress' ? control.source.action : 'work';
+      const fallback = action === 'resume' && control.content?.some(b => b.text?.includes('progress report had no usable response'));
+      requests.push({ action, maxTokens: options.maxTokens, fallback: !!fallback });
+      if (process.env.DSH_TEST_INTERRUPT === '1' && action === 'report' && requests.filter(r => r.action === 'report').length === 1) {
+        agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '进度如何？继续当前工作。' }] }));
+      }
+      const empty = process.env.DSH_TEST_EMPTY_REPORT === '1' && action === 'report' && requests.filter(r => r.action === 'report').length === 1;
+      if (action === 'report') yield { type: 'block-end', index: 0, block: { type: 'text', text: empty ? ' ' : '隔离测试进展：已经执行了 ' + work + ' 次模拟工作；这是离线固定回复，不是个人模型输出。' } };
       else yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'work-' + ++seq, name: 'progress_fixture_work', arguments: '{}' } };
       yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } };
       yield { type: 'finish', reason: { kind: 'completed' } };
@@ -37,7 +42,7 @@ export function apply(ctx) {
         agent = handle.agent;
         agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '离线固定流程验收：重复执行模拟工作，验证定时回复与总时限。' }] }));
       }
-      res.end(JSON.stringify({ hostVersion: JSON.parse(fs.readFileSync(path.join(modules, '../../package.json'))).version, sessionId: agent?.session.id, status: agent?.status, requests, work, visibleReplies: agent ? agent.session.snapshotEvents().filter(e => e.type === 'assistant/message' && e.data?.message.content.some(b => b.type === 'text')).length : 0 }));
+      res.end(JSON.stringify({ hostVersion: JSON.parse(fs.readFileSync(path.join(modules, '../../package.json'))).version, sessionId: agent?.session.id, status: agent?.status, requests, work, fallbackResume: requests.some(r => r.fallback), visibleReplies: agent ? agent.session.snapshotEvents().filter(e => e.type === 'assistant/message' && e.data?.message.content.some(b => b.type === 'text' && b.text?.trim())).length : 0 }));
     } catch (error) { res.statusCode = 500; res.end(JSON.stringify({ error: error.message })); }
   } });
 }

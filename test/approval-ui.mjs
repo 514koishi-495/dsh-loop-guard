@@ -148,6 +148,22 @@ try {
   await click('取消恢复');
   await until(() => has('下条消息恢复原任务'), 'Disarm recovery');
   assert.equal(guard.snapshot(task.root).task.recovery.armed, false);
+  const surviving = { id: 'surviving-job', owner: task.root, status: 'running', startedAt: 123 };
+  task.jobs.push({ ...surviving, verified: true, callId: 'old-call' });
+  let stops = 0;
+  guard.jobs = { get: () => surviving, kill(id, owner) {
+    assert.equal(id, surviving.id); assert.equal(owner, task.root); stops++; surviving.status = 'stopping';
+  } };
+  await evaluate("window.dispatchEvent(new Event('loopguard:changed'))");
+  await until(() => has('重新核对作业'), 'Stopped task must allow job reconciliation');
+  await click('重新核对作业'); await until(() => has('停止该作业'), 'Verified running job');
+  await evaluate("window.confirm = () => false"); await click('停止该作业'); assert.equal(stops,0);
+  await evaluate("window.confirm = () => true"); await click('停止该作业');
+  await until(() => has('已请求停止，等待确认'), 'Stop is not a settlement');
+  assert.equal(stops,1); assert(!(await has('下条消息恢复原任务')));
+  surviving.status = 'killed'; await click('重新核对作业');
+  await until(() => has('下条消息恢复原任务'), 'Recovery after confirmed settlement');
+  assert(!(await has('停止该作业')));
   let sampleTime = Date.now();
   const health = guard.backgroundHealth = new BackgroundHealth({
     persist: false, read: () => ({ at: sampleTime, uptime: 49 * 3600, rss: 256 * 1048576 }),
@@ -170,7 +186,7 @@ try {
   fs.writeFileSync(path.join(run, 'process-health.png'), Buffer.from(counters.data, 'base64'));
   await health.close();
   assert.deepEqual(errors, []);
-  const report = { passed: true, checks: ['approval visible with panel collapsed', 'opaque panel outside clipped header', 'approval first and clickable behind high layer', 'single execution after 12 minute wait', 'close works', 'new approvals prompt again', '390px layout', 'cancelled buttons removed', 'expired ticket rejected', 'reject does not execute', 'submission timeout refreshes without retrying decision', 'manual refresh clears old error', 'opaque dark mode', 'autonomous ten-minute replies and thirty-minute cap displayed', 'no fixed tool count interruption', 'visible reply failure fallback', 'local status card', 'arm recovery without running', 'cancel recovery', 'recovery content and width', 'maintenance separated', 'desktop and child counters', 'resource warning priority', 'health narrow width'], executions, browserErrors: errors, run };
+  const report = { passed: true, checks: ['approval visible with panel collapsed', 'opaque panel outside clipped header', 'approval first and clickable behind high layer', 'single execution after 12 minute wait', 'close works', 'new approvals prompt again', '390px layout', 'cancelled buttons removed', 'expired ticket rejected', 'reject does not execute', 'submission timeout refreshes without retrying decision', 'manual refresh clears old error', 'opaque dark mode', 'autonomous ten-minute replies and thirty-minute cap displayed', 'no fixed tool count interruption', 'visible reply failure fallback', 'local status card', 'arm recovery without running', 'cancel recovery', 'recovery content and width', 'maintenance separated', 'desktop and child counters', 'resource warning priority', 'health narrow width','surviving job reconciliation','cancel and confirm job stop','recovery after job settles'], executions, browserErrors: errors, run };
   fs.writeFileSync(path.join(run, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2));
 } finally {
   cancelled?.abort(); ws?.close(); browser.kill(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); artifact.close();

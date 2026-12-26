@@ -1,14 +1,24 @@
 # DSH 执行护栏
 
-2.0.0-rc.12。默认每 10 分钟检查进展，每项任务最长 30 分钟，沿用 DSH 权限。现有配置中的时限、汇报间隔、次数及工作区优先。插件面板会分别显示新任务默认上限与本任务实际额度。
+**2.0.0-rc.13** · [更新日志](CHANGELOG.md) · [安装、兼容与恢复](#安装兼容与恢复) · [开发与验证](#开发与验证)
 
-## rc.12 使用说明
+执行护栏跟踪 DeepSeek Harness 的运行时间、工具调用和 token 用量。主会话与子代理共享同一份任务额度。遇到重复调用、额度耗尽或无法确认的后台作业时，可以在面板查看原因和已完成的操作。
 
-- 本次沿用原有配置。任务和每日账本在较大时只更新变化的记录。多会话共用一次计时保存，额度、审批结论、工具准入与开始执行等关键边界仍同步检查并保存。
-- 打开“执行边界”中的“后台健康”可查看宿主、桌面界面组和宿主子进程。连续运行满 48 小时只显示维护建议。资源持续偏高时显示异常提醒。不会因此取消任务或重启 DSH。
-- 旧配置及护栏的权限、预算、停止条件不变。升级前后合并与回退方法见“安装、兼容与恢复”。
+默认每 10 分钟检查进展，每项任务最长 30 分钟，沿用 DSH 的工具权限。升级保留现有配置。面板中的“新任务默认上限”适用于下一项任务，历史任务仍显示当时的额度。
 
-## rc.11 使用说明
+## rc.13 升级说明
+
+升级后完全退出并重新打开 DSH，点击会话用量徽标。确认面板标题为 **DSH 执行护栏 2.0.0-rc.13**，并在“执行边界”中看到“执行保护已就绪”。关闭窗口可能只会将 DSH 隐藏到托盘。
+
+| 场景 | rc.13 的行为 |
+|---|---|
+| 主会话正在输出正文 | 周期检查会识别近期可见文字并跳过这次简报。纯思考、工具输出和子代理文字不算主会话答复。提前收尾和总时限仍生效。 |
+| 中间子代理先注销 | 后代延迟结算的用量仍计入上级单轮及家族预算。有可靠事件序号时，重复结算只计一次。 |
+| 原任务已停止，后台作业仍在运行 | 在主会话“执行边界”中点击“重新核对作业”。宿主确认归属和运行状态后，可逐项选择“停止该作业”。等待结束回执后再恢复任务。 |
+| 每日额度字段异常 | 有效范围为 0 至 10¹⁵ 的整数，0 表示不限。旧账本缺少该字段时沿用默认值。字段存在但无效时暂停执行，保留原文件。修复前请退出 DSH 并备份主文件和增量。 |
+| 会话结束或代理注销 | 释放对应代理对象的引用，保留操作历史和用量。 |
+
+## 任务目标与进展
 
 - 主会话面板的“任务目标与进展”分开显示原始要求、最近补充、完成条件、原生目标和模型待办。可在消息中单独一行写“目标：…”“完成条件：…”“剩余工作：…”。未标注时展示首行摘要，交付要求以原会话为准。模型勾选待办不会扩大授权，也不能证明任务已验收。
 - 护栏账本为此只新增事件序号、状态、计数和工具名。面板从当前会话读取短摘要，隐藏部分常见凭据格式。旧任务、已压缩或缺失的原文可能无法还原。诊断导出不包含这些摘要。仍请避免把凭据写入任务描述。
@@ -34,13 +44,7 @@
 
 旧版插件逐次审批仍可显式设置 `operationApproval: strict` 使用，面板保留 rc.8 的醒目审批提示、不透明背景和点击隔离。默认 `host` 模式不会生成插件审批票据；DSH 或操作系统自身的权限限制仍然生效。
 
-审批交互回归：`npm run test:approval-ui -- "DSH安装目录"`，可用 `DSH_TEST_CHROME` 指定已有 Chrome。使用本机临时服务、已安装宿主 React 和独立无窗口浏览器，不连接个人会话或模型。原有宿主管线验收仍使用 `test:host`。
-
-自主汇报回归：`npm run test:progress-host -- "DSH安装目录"` 使用真实宿主 AgentLoop 和离线固定回复适配器，将间隔缩短为 6 秒、总时限缩短为 24 秒，验证汇报、继续与收尾；不调用个人账号模型。另有可控时钟覆盖完整 10/20/30 分钟边界的单元场景。真实模型是否按要求给出有用简报仍需实际使用验证。
-
-完整组合验收可设置 `DSH_TEST_FULL_PROFILE=1`、`DSH_TEST_PLUGIN_PROFILE=<已审阅的测试 profile>` 和 `DSH_TEST_BLOCK_LOCAL_SERVICES=1` 后运行 `test:host`。它复制依赖图，使用独立用户目录、静音无窗口浏览器、新桌面凭据和外网拦截，不使用个人账号数据。报告区分浏览器异常和被离线规则阻断的资源请求；不将未请求的外部功能视为已经实测。
-
-原名“防烧钱守卫”。安装标识继续使用 `dsh-loop-guard`，配置、接口和账本路径保持兼容。
+安装标识继续使用 `dsh-loop-guard`，原名“防烧钱守卫”。
 
 ## 默认行为
 
@@ -138,13 +142,13 @@ Windows 桌面宿主约每五分钟通过隐藏的系统 PowerShell 读取本机
 
 ## 安装、兼容与恢复
 
-已验证 DSH 0.3.0-rc.2 和 0.3.0-rc.4；旧 DSH 0.2.2-rc.5 的历史报告不替代当前验收。需要最终 tools.guard、执行包装、命名 systemPrompt 上下文、agent.cancel 和本地面板服务。缺少关键服务时显示保护不可用并拒绝执行，不静默放行。只有显式 strict 模式对未知命令和缺少补丁解析器增加单次审批；默认 host 模式沿用 DSH 权限。宿主库通过 ESM 解析器加载；缺少设置 schema 时不关闭保护。
+本次在 Windows 和 DSH 0.3.0-rc.4 上验证。DSH 0.3.0-rc.2 有此前版本的验收记录。插件需要最终工具守卫、执行包装、命名系统提示上下文、代理取消能力及本地面板服务。缺少关键服务时，面板会提示保护不可用并拒绝执行。
 
 仓库开发安装仍使用 profile 的 file: 本地插件依赖及 dsh.profile.bundles 中的 dsh-loop-guard，修改后完全重启 DSH。候选版先在独立 profile 验收；不要覆盖正在使用的未提交修改。
 
 旧版主账本可以直接读取。任务与每日账本分别使用 `.tasks.json` 和 `.daily.json`。较大的账本以同名 `.delta` 文件保存更新过的记录，按主文件摘要和增量校验值配对，合并时先原子替换主文件。小于 512 字节的主账本直接保存。超过 32 行变化或 1 MiB 增量会合并。任务停止、完成、调整额度与正常卸载时保存主账本，每日记录也在轮次结束、额度变更或触顶时合并。旧版会话 token 账本仍使用原格式和独立保存周期。
 
-同一桌面配置由一个宿主写入，支持该宿主内多个会话。备份时保留主文件与对应增量。发现损坏、缺少主文件、摘要不匹配或写入失败时暂停执行保护。重启后任务保持停止，审批不会自动恢复。准备回退到 rc.11 时，先让 rc.12 正常退出并确认增量已合并。安装助手会拒绝带未合并记录的回退。不要手动删除增量，也不要在线覆盖正在写入的账本。
+同一桌面配置由一个宿主写入，支持该宿主内多个会话。备份时保留主文件与对应增量。发现损坏、缺少主文件、摘要不匹配或写入失败时暂停执行保护。重启后任务保持停止，审批不会自动恢复。准备回退时，先让当前版本正常退出并确认增量已合并。安装助手会拒绝带未合并记录的回退。不要手动删除增量，也不要在线覆盖正在写入的账本。
 
 本地安装助手支持重复升级：已有 loop-guard 配置保持原样，备份后受控文件发生变化时拒绝覆盖。每次准备使用新的状态记录文件，保留上一版本的回滚凭据。该助手针对 desktop profile；其他 profile 需自行选择相应安装路径。
 
@@ -158,21 +162,52 @@ Windows 桌面宿主约每五分钟通过隐藏的系统 PowerShell 读取本机
 
 ## 开发与验证
 
+使用 Node.js 22 或更高版本。在 Git 工作目录运行以下命令，安装与回滚用例需要 Git。构建脚本从 `src/client.js`、`src/polling.js` 和 `src/task-panel.js` 生成宿主加载的 `lib/client.js`。
+
 ~~~powershell
 npm run build
 npm test
-npm run test:host
 npm pack
 ~~~
 
-build 使用仓库内脚本将 src/client.js 与 src/task-panel.js 合成宿主加载的 lib/client.js，没有新增构建依赖。npm test 分别运行显式旧模式回归及默认新模式行为验证。test:host 使用独立用户目录和 profile、阻止外网、加载真实已安装宿主管线，并在无个人账号的浏览器中检查审批、拒绝绕过、合作式停止和设置交互。必须通过测试参数或 DSH_TEST_INSTALL 指定安装目录，通过 DSH_TEST_PLAYWRIGHT/DSH_TEST_CHROME 指定已有的测试运行时。
+宿主验收另需已安装的 DSH 和 Chrome，`test:host` 还需要可从项目加载的 Playwright，或通过 `DSH_TEST_PLAYWRIGHT` 指向已有的 Playwright 模块。按本机情况填写安装路径。
 
-rc.7 构建另包含共用 `src/polling.js`。宿主验收采用当前 `ToolStep`、原生根注册表和 `PtcToolRegistry`，通过启动握手为本次测试生成独立桌面凭据，报告读取实际宿主版本。凭据不写入报告。可使用 `DSH_TEST_PLUGIN_PROFILE`、`DSH_TEST_PLUGIN_SET=cc-safety-net,dsh-ops,dsh-context` 和 `DSH_TEST_BLOCK_LOCAL_SERVICES=1` 做限定组合验收；不会复制个人账号、会话或启用全部个人插件。
+~~~powershell
+$env:DSH_TEST_INSTALL = 'C:\path\to\DeepSeek'
+$env:DSH_TEST_CHROME = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+npm run test:approval-ui
+npm run test:host
+npm run test:progress-host
+$env:DSH_TEST_STREAM = '1'
+try { npm run test:progress-host } finally { Remove-Item Env:DSH_TEST_STREAM }
+~~~
+
+### rc.13 验证结果
+
+- 23 组回归和 27 项浏览器检查通过。[专项用例](test/rc13.mjs) 覆盖流式正文、遗留作业、每日额度校验和代理释放。[多级预算测试](test/rc10.mjs) 覆盖中间会话注销、延迟结算及重启重放。
+- [离线宿主测试](test/progress-host.mjs) 采用真实 AgentLoop 与固定回复适配器，将检查间隔缩短为 6 秒，总时限缩短为 24 秒。持续正文场景完整输出 80 段，没有额外简报。正常简报、空简报和用户插话场景也已通过。未调用个人模型。
+- 基础宿主验证了实际后台作业的停止。跨重启遗留作业使用模拟作业服务。另在加载 21 个其他插件的隔离配置中通过宿主验收，未验证被离线策略阻断的外部服务。
+
+### 组合验收
+
+使用已审阅的测试配置目录设置 `DSH_TEST_PLUGIN_PROFILE`，并设置 `DSH_TEST_BLOCK_LOCAL_SERVICES=1`。指定 `DSH_TEST_PLUGIN_SET=cc-safety-net,dsh-ops,dsh-context` 验证限定组合，或单独指定 `DSH_TEST_FULL_PROFILE=1` 复制完整依赖图。运行 `npm run test:host` 时使用独立用户目录、无窗口浏览器和临时桌面凭据，阻止外网访问。
 
 打包前检查 lib/vendor 的许可证及 THIRD_PARTY_NOTICES.md 均随包包含。采用的两段小型 GitHub 代码和未采用方案的理由见 [第三方说明](THIRD_PARTY_NOTICES.md)。不引入另一套代理框架、额外审查模型、Shell 解析器或 Express 中间件栈。
 
-开发接口：GET `/api/loop-guard/execution?sessionId=…` 返回任务、待审批项及当前实例防伪令牌；POST `/api/loop-guard/task-action` 支持 start、extend、stop、approve、reject，必须携带回环同源 Origin、JSON Content-Type 和 `x-loop-guard-token`。请求绑定 sessionId、当前 taskId；批准额外绑定 requestId 与 fingerprint。已有 usage 端点新增 execution 摘要；daily-limit 写接口同样要求防伪令牌。令牌不能证明调用来自真人，因此这些接口不构成抵御恶意本机程序的安全边界。
+### 任务接口
+
+`GET /api/loop-guard/execution?sessionId=…` 返回当前任务、待审批项和实例防伪令牌。`POST /api/loop-guard/task-action` 要求回环同源 Origin、JSON Content-Type 和 `x-loop-guard-token`。请求绑定 `sessionId` 与当前 `taskId`。
+
+| 操作 | 参数与条件 |
+|---|---|
+| `start`、`extend` | 提交修订号、分钟数、调用次数及可选工作区。 |
+| `stop`、`recover`、`cancel-recovery` | 停止任务，或在主会话选择、取消下条消息恢复。 |
+| `approve`、`reject` | 绑定 `requestId` 和 `fingerprint`。 |
+| `refresh-jobs` | 在已停止任务的主会话中重新核对作业。 |
+| `stop-job`、`confirm-job` | 提交 `jobId`、`owner` 和 `confirmed: true`。仅在对应的 `canStop` 或 `canConfirm` 为真时操作。人工确认只记录已核对的结果。 |
+
+每日额度写入也需要防伪令牌。令牌无法证明请求来自真人。
 
 v2 使用结构化任务账本替代可能含命令签名或错误正文的旧诊断文件；旧诊断日志仅在显式旧模式中写入。Windows 隔离验收需要允许宿主为自建测试目录设置沙箱 ACL；普通受限测试进程可能在程序执行前被操作系统拒绝，不能通过改动日常权限配置来掩盖。
 
-MIT 许可证。候选版的具体验收结果与仍未验证的部分见交付验收记录。
+[MIT 许可证](LICENSE)

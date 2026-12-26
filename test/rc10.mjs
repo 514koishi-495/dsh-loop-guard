@@ -231,12 +231,15 @@ async function host(name, options = {}, file) {
   return { emit, read, start, step, guard, close: () => disposers.reverse().forEach(f => f?.()) };
 }
 const sample = (seq, inputTokens, turn = 1) => ({ type: 'assistant/message', seq, data: { turn, usage: { inputTokens }, message: { content: [] } } });
-for (const limit of ['maxTokens', 'familyMaxTokens']) test('descendant triggers shared ' + limit + ' immediately', async () => {
-  const h = await host(limit, { [limit]: 100 });
+for (const disposed of [false, true]) for (const limit of ['maxTokens', 'familyMaxTokens']) test('descendant triggers shared ' + limit + ' immediately, middle disposed=' + disposed, async () => {
+  const h = await host(limit + disposed, { [limit]: 100 });
   const a = agent('a'), b = agent('b', 'a'), c = agent('c', 'b');
   h.start(a); h.emit('session/event', a.session, sample(1, 60));
   for (const x of [b, c]) { h.emit('session/created', x.session); await h.step(x, 1); }
+  if (disposed) h.emit('session/disposed', b.session);
   h.emit('session/event', c.session, sample(1, 50));
+  h.emit('session/event', c.session, sample(1, 50));
+  assert.equal(h.read('details', 'a').daily.totalInput, 110);
   assert.equal(h.read('usage', 'a').turn.total, 110);
   assert.notEqual(h.read('execution', 'a').task.state, 'running');
   assert.equal((await h.step(b, 1)).kind, 'reject');
@@ -277,6 +280,31 @@ test('recover only newer durable attempts after interrupted write; do not bill d
   } finally {
     assert.equal(path.dirname(dir), os.tmpdir()); fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+test('restart reconciles a missing grandchild settlement without reopening the middle session', async ctx => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-rc13-replay-'));
+  ctx.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'state.json'), options = { familyMaxTokens:100 };
+  const a = agent('top'), b = agent('middle','top'), c = agent('leaf','middle');
+  const before = await host('chain-before', options, file);
+  before.start(a); before.emit('session/event', a.session, sample(1,60));
+  for (const x of [b,c]) {
+    before.emit('session/created', x.session);
+    before.emit('session/event', x.session, { type:'turn/start', data:{turn:1} });
+  }
+  before.emit('session/event', c.session, sample(2,10));
+  before.emit('session/disposed', b.session);
+  const saved = fs.readFileSync(file);
+  before.emit('session/event', c.session, sample(3,40)); before.close();
+  fs.writeFileSync(file,saved);
+  const after = await host('chain-after',options,file);
+  try {
+    c.session.snapshotEvents = () => [sample(2,10),sample(3,40)];
+    after.emit('session/created', c.session); after.emit('session/created', c.session);
+    assert.equal(after.read('usage','top').session.familyInput,50);
+    assert.equal(after.read('details','top').daily.totalInput,110);
+    after.start(a); assert.equal((await after.step(a,2)).kind,'reject');
+  } finally { after.close(); }
 });
 test('quiet periods and turn/end flush trailing usage with no further model traffic', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-rc10-flush-'));

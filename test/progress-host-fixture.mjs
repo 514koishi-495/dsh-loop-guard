@@ -18,6 +18,17 @@ export function apply(ctx) {
       if (process.env.DSH_TEST_INTERRUPT === '1' && action === 'report' && requests.filter(r => r.action === 'report').length === 1) {
         agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '进度如何？继续当前工作。' }] }));
       }
+      if (process.env.DSH_TEST_STREAM === '1' && work === 1 && action === 'work' && !requests.some(r => r.streaming)) {
+        const marker = requests.at(-1);
+        marker.streaming = true; marker.blocks = 0;
+        for (let i = 0; i < 80; i++) {
+          if (options.signal?.aborted) return;
+          marker.blocks++;
+          yield { type: 'block-end', index: i, block: { type: 'text', text: '离线正文段落 ' + i } };
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        yield { type: 'finish', reason: { kind: 'completed' } }; return;
+      }
       const empty = process.env.DSH_TEST_EMPTY_REPORT === '1' && action === 'report' && requests.filter(r => r.action === 'report').length === 1;
       if (action === 'report') yield { type: 'block-end', index: 0, block: { type: 'text', text: empty ? ' ' : '隔离测试进展：已经执行了 ' + work + ' 次模拟工作；这是离线固定回复，不是个人模型输出。' } };
       else yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'work-' + ++seq, name: 'progress_fixture_work', arguments: '{}' } };

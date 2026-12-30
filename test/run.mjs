@@ -8,6 +8,7 @@ const cases = [
   ['autonomous progress checkpoints', ['test/progress-watch.mjs']],
   ['shared toolbox entry and host permissions', ['test/helper-tools.mjs']],
   ['runtime isolation and service lifecycle', ['test/runtime-isolation.mjs']],
+  ['full module composition and behavior rules', ['test/modular-core.mjs']],
   ['persistence failure safety', ['test/persistence-health.mjs']], ['local install and upgrade', ['test/install-local.mjs']],
   ['background health and cooldown', ['test/background-health.mjs']],
   ['current DSH compatibility', ['test/current-compat.mjs']],

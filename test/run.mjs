@@ -7,6 +7,7 @@ const cases = [
   ['execution behavior', ['test/execution-guard.mjs']], ['default plugin wiring', ['test/index-execution.mjs']],
   ['autonomous progress checkpoints', ['test/progress-watch.mjs']],
   ['shared toolbox entry and host permissions', ['test/helper-tools.mjs']],
+  ['runtime isolation and service lifecycle', ['test/runtime-isolation.mjs']],
   ['persistence failure safety', ['test/persistence-health.mjs']], ['local install and upgrade', ['test/install-local.mjs']],
   ['background health and cooldown', ['test/background-health.mjs']],
   ['current DSH compatibility', ['test/current-compat.mjs']],

@@ -25,6 +25,7 @@ try {
     const side = path.join(home, 'loop-guard-state.desktop.json.tasks.json.delta');
     fs.writeFileSync(side, 'pending changes');
     const prepared = run('prepare'); assert.equal(prepared.status, 0, prepared.stderr); assert.notEqual(run('prepare').status, 0, 'must not replace prior rollback receipt');
+    assert.notEqual(run('rollback').status, 0, 'A prepared receipt must not remove installation files');
     const { backup } = JSON.parse(fs.readFileSync(state, 'utf8'));
     assert.equal(fs.readFileSync(path.join(backup, path.basename(side)), 'utf8'), 'pending changes');
     const policy = path.join(targets[0], 'lib/execution-policy.js'); fs.writeFileSync(policy, '// edited after backup');
@@ -39,8 +40,19 @@ try {
     assert.notEqual(run('rollback').status, 0);
     assert.equal(fs.readFileSync(side, 'utf8'), 'pending changes');
     fs.unlinkSync(side);
-    const rollback = run('rollback'); assert.equal(rollback.status, 0, rollback.stderr); assert.equal(fs.readFileSync(path.join(profile, 'cordis.patch.yml'), 'utf8'), original);
-    for (const target of targets) assert.equal(fs.readFileSync(path.join(target, 'lib/index.js'), 'utf8'), '// old entry');
+    const newModule = path.join(targets[0], 'lib/usage-accounting.js');
+    const reviewedModule = fs.readFileSync(newModule);
+    fs.writeFileSync(newModule, '// personal edit after activation');
+    assert.notEqual(run('rollback').status, 0, 'Rollback must preserve edits made after installation');
+    fs.writeFileSync(newModule, reviewedModule);
+    if (mode === 'preserve') fs.appendFileSync(path.join(profile, 'cordis.patch.yml'), '# user setting after upgrade\n');
+    const rollback = run('rollback'); assert.equal(rollback.status, 0, rollback.stderr);
+    assert.equal(fs.readFileSync(path.join(profile, 'cordis.patch.yml'), 'utf8'), original + (mode === 'preserve' ? '# user setting after upgrade\n' : ''));
+    for (const target of targets) {
+      assert.equal(fs.readFileSync(path.join(target, 'lib/index.js'), 'utf8'), '// old entry');
+      assert(!fs.existsSync(path.join(target, 'lib/usage-accounting.js')), 'Rollback removes modules introduced by the upgrade');
+      assert.equal(fs.readFileSync(path.join(target, 'personal-note.txt'), 'utf8'), 'keep user file');
+    }
   }
   console.log('PASS initial install and upgrade preserve configuration, extra files and dependency state; concurrent edits refuse activation; rollback restores entry and patch');
 } finally {

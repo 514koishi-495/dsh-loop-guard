@@ -49,7 +49,8 @@ if (action === 'prepare') {
   fs.copyFileSync(patch, path.join(backup, 'cordis.patch.yml'));
   for (const name of ['package.json', 'pnpm-lock.yaml']) fs.copyFileSync(path.join(home, 'profiles/desktop', name), path.join(backup, name));
   for (const name of fs.readdirSync(home).filter(n => /^loop-guard-state.*\.json(?:\.daily\.json|\.tasks\.json|\.health\.json)?(?:\.delta)?$/.test(n))) fs.copyFileSync(path.join(home, name), path.join(backup, name));
-  const state = { home, targets, backup, files, patch, patchHash: hash(patch), preservePatch, preset: preset || null, before, phase: 'prepared' }; atomic(stateFile, JSON.stringify(state, null, 2));
+  const sourceHashes = Object.fromEntries(files.map(file => [file, hash(path.join(source, file))]));
+  const state = { home, targets, backup, files, sourceHashes, patch, patchHash: hash(patch), preservePatch, preset: preset || null, before, phase: 'prepared' }; atomic(stateFile, JSON.stringify(state, null, 2));
   console.log(JSON.stringify({ phase: state.phase, backup, files: files.length, ...(preset === 'autonomous' ? { preset: autonomous } : {}) }));
 } else {
   const state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); if (state.home !== home || JSON.stringify(state.targets) !== JSON.stringify(targets)) throw Error('Deployment state does not match targets');
@@ -57,14 +58,22 @@ if (action === 'prepare') {
   if (action === 'activate') {
     if (state.phase !== 'prepared' || hash(patch) !== state.patchHash || state.before.some(b => hash(path.join(b.target, 'package.json')) !== b.manifest || hash(path.join(b.target, 'lib/index.js')) !== b.main)) throw Error('Installation changed since backup; refusing overwrite');
     if (state.before.some(b => b.files && Object.entries(b.files).some(([f, expected]) => fileHash(inside(b.target, path.resolve(b.target, f))) !== expected))) throw Error('Plugin files changed since backup; refusing overwrite');
+    if (state.sourceHashes && Object.entries(state.sourceHashes).some(([f, expected]) => fileHash(inside(source, path.resolve(source, f))) !== expected)) throw Error('Source changed since preparation; prepare a new installation receipt');
     for (const target of targets) for (const relative of state.files) atomic(inside(target, path.resolve(target, relative)), fs.readFileSync(path.join(source, relative)));
     if (!state.preservePatch) atomic(patch, fs.readFileSync(path.join(state.backup, 'cordis.patch.yml'), 'utf8') + '\n# loop-guard v2 personal preset\n- id: loop-guard\n  config:\n    executionGuard: 1\n    operationApproval: host\n    progressMinutes: 10\n    taskMaxMinutes: 30\n    taskMaxCalls: 0\n    chinesePreset: 1\n');
     else if (state.preset === 'autonomous') atomic(patch, autonomousPatch(fs.readFileSync(path.join(state.backup, 'cordis.patch.yml'), 'utf8')));
     state.phase = 'activated';
   } else {
     if (fs.readdirSync(home).some(name => /^loop-guard-state.*\.(?:tasks|daily)\.json\.delta$/.test(name))) throw Error('Pending guard records: close DSH normally and merge pending records before rollback');
+    if (state.phase !== 'activated') throw Error('Only an activated installation can be rolled back');
+    if (state.sourceHashes && state.targets.some(target => Object.entries(state.sourceHashes).some(([f, expected]) => fileHash(inside(target, path.resolve(target, f))) !== expected))) throw Error('Installed files changed after activation; preserve those changes before rollback');
     for (let i = 0; i < targets.length; i++) fs.cpSync(path.join(state.backup, 'copy-' + i), targets[i], { recursive: true });
-    atomic(patch, fs.readFileSync(path.join(state.backup, 'cordis.patch.yml'))); state.phase = 'rolled-back';
+    for (const previous of state.before) for (const [relative, expected] of Object.entries(previous.files || {})) {
+      const added = inside(previous.target, path.resolve(previous.target, relative));
+      if (expected === null && fs.existsSync(added)) fs.unlinkSync(added);
+    }
+    if (!state.preservePatch || state.preset === 'autonomous') atomic(patch, fs.readFileSync(path.join(state.backup, 'cordis.patch.yml')));
+    state.phase = 'rolled-back';
   }
   atomic(stateFile, JSON.stringify(state, null, 2));
   console.log(JSON.stringify({ phase: state.phase, backup: state.backup, versions: targets.map(t => JSON.parse(fs.readFileSync(path.join(t, 'package.json'), 'utf8')).version) }));
